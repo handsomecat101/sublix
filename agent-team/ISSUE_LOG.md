@@ -39,6 +39,22 @@
 | `BUG-H23` | **`glossary_suggest` lỗi parse khi LLM trả thuật ngữ dạng chuỗi**: *"JSON không hợp lệ: invalid type: string \"Dark Templar\", expected struct GlossaryTerm"* ⇒ **mất trọn kết quả gợi ý** (mất cả phần xưng hô đã parse được) vì model local (`qwen2.5:3b`) hay trả khối thuật ngữ theo **định dạng cũ** (`"gốc => dịch"`) thay vì object `{goc,dich}` | `src-tauri/src/translate/glossary_parse.rs` (mới) + `contextual.rs::parse_reference` (gọi parser khoan dung) | **Parse từng phần, đừng parse cả cục**: mỗi phần tử `thuat_ngu`/`xung_ho` nhận **object HOẶC chuỗi** (`→`, `=>`, `->`, `=`, `:`); phần tử hỏng ⇒ **bỏ qua + `tracing::warn!`**, **một phần hỏng không được làm hỏng phần khác**; chỉ `Err` khi JSON hỏng hẳn hoặc không lấy được gì | ✅ Fixed (task `TSK-FIX-BUG-H23`) |
 | `BUG-H24` | **FFmpeg từ chối biểu thức `volume=` cộng phẳng > ~100 số hạng** (`Missing ')' or too many args in 'pow(10,…'` dù ngoặc đủ) — test 2–3 khối vẫn qua nên lọt | `src-tauri/src/dubbing/ducking.rs` (`ffmpeg_volume_filter`) | Biểu thức dài phải gom thành CÂY cân bằng (`sum_tree`, ≤ 16 số hạng/nút); luôn thử ≥ 300 khối trên ffmpeg thật | ✅ Fixed (task `TSK-FEAT-SMART-DUCKING` P2) |
 | `BUG-R2-8-01` | **React key trùng `dubbing_active`** → cảnh báo *"Encountered two children with the same key, 'dubbing_active'"*; lịch sử tiến trình lưu **4 mục cùng 1 id** | `src/views/SettingsView.tsx` (`saveToProcessHistory:277-288`, id cứng `:298`/`:623`) · `src/views/SublixStudioView.tsx:792` · `src/views/ProcessCenterView.tsx:436` | Id task phải **unique theo lần chạy** (`dubbing_active_${startedAt}`) **hoặc** `saveToProcessHistory` khử trùng **theo id** bất kể mốc thời gian — cửa sổ dedupe 3 s là không đủ | ✅ Fixed (task `TSK-FIX-BUG-R2-8-01`: id lần chạy `dubbing_<ts>_<rand>` + `dedupeHistoryIds` khi đọc + `upsertHistoryItem` khi lưu) |
+| `BUG-H25` | **Chạy thẳng sang máy khác lỗi lệch phiên bản Tauri** (`tauri 2.11.5` vs `@tauri-apps/api 2.12.4` → `Found version mismatched Tauri packages`, `tauri build` dừng) | `.gitignore`, `src-tauri/Cargo.lock` | `Cargo.lock` của APP phải commit — bỏ ignore; máy mới không tự resolve phiên bản crate khác máy dev | ✅ Fixed (2026-10-30) |
+| `BUG-H26` | **Topbar chồng chữ ở cửa sổ mặc định 1280px** ("Cài đặt" đè "Mở video", "Sẵn sàng" đè chấm màu) — v0.15 thêm tab "Xưởng AI" nhưng mọi khối `flex: none`; máy dev mở cửa sổ to nên không thấy | `src/views/MasterTopbar.css` | Thêm tab/nút lên topbar phải đo ở 1280px; `@media (max-width:1440px)` ẩn chữ thương hiệu + tag, vùng giữa `overflow:hidden` | ✅ Fixed (2026-10-30) |
+| `BUG-H27` | **Ước tính STT ghi cứng "· CPU" + RTF CPU** ⇒ máy RTX 3090 báo ~6,5 phút cho việc thật ~7 giây (máy dev AMD nên không lộ) | `src/lib/timeline/estimate.ts`, `SublixStudioView.tsx` | Nhãn/RTF theo thiết bị thật: `sttGpu` (whisper-cuda + không ép CPU) + `parseCudaRtfFromNote` từ catalog; engine chưa đo GPU giữ CPU | ✅ Fixed (2026-10-30) |
+| `BUG-H28` | **Dịch lô gửi câu RỖNG lên LLM từng câu** → MiniMax trả không có `content` ⇒ 5 lần `single fallback failed` + câu rỗng bị gắn nhãn "Dịch lỗi" | `src-tauri/src/translate/server.rs` (3 vòng fallback OpenAI-compat/MiniMax/Ollama) | Câu `trim()` rỗng trả "" ngay, không gọi API, không gắn marker lỗi | ✅ Fixed (2026-10-30) |
+| `BUG-H29` | **Bấm "Dừng" 1 job Studio ⇒ mọi lần dịch sau trả RỖNG ngay** (đến khi khởi động lại app): "Tạo phụ đề" ra file `.vi.srt` toàn tiếng Anh, `translate_batch` → `[]` trong 0 s, không báo lỗi. Cờ huỷ toàn cục (`CANCELLED_GENERATION`) chỉ được xoá khi một run lồng tiếng mới mở generation; dịch/tạo phụ đề không mở | `dubbing/mod.rs` (`clear_stale_cancel`), `lib.rs` (`translate_batch`, `translate_script_contextual`), `file_sub.rs` | Việc nào đọc `is_dubbing_cancelled()` mà không tự `start_new_generation()` thì phải gọi `clear_stale_cancel()` ở đầu | ✅ Fixed (2026-10-30) |
+| `BUG-H30` | **Mở / tạo phụ đề video dài làm treo máy**: ảnh filmstrip (10 ảnh) dùng `-vf fps=1/N` ⇒ ffmpeg giải mã CPU **toàn bộ** video (38 phút 1080p60 = 92 s, ~8 nhân; 2 giờ ≈ 5–6 phút), chạy 2 lần (mở video + `dubbing_analyze`) cùng lúc Whisper | `dubbing/mod.rs` (`extract_filmstrip_thumbnails`) | Lấy khung hình lẻ thì seek `-ss` TRƯỚC `-i` + `-frames:v 1` mỗi mốc (10 ảnh: 92 s → 2,6 s); không bao giờ cho ffmpeg giải mã cả video chỉ để lấy vài ảnh | ✅ Fixed (2026-10-30) |
+| `BUG-H31` | **Tiến trình tải HLS/DASH phân mảnh đứng ở 0 %**: yt-dlp in `tải|NA|ước_tính_số_thực|…`, ô tổng `NA` làm parser loại cả dòng; ước tính dạng số thực cũng không qua `parse::<u64>` | `downloader/mod.rs` (`drain_child_process`) | Chỉ bắt buộc ô đã tải là số; ô tổng/ước tính parse `f64`, `NA` = chưa biết; tách parser thành hàm thuần có test | ✅ Fixed (task `TSK-DL-CAPTURE`: `downloader/progress.rs`; chạy thật HLS qua internet) |
+| `BUG-H32` | **Link m3u8/mp4 trực tiếp trùng tên file**: 2 link `.../index.m3u8` khác site cùng id `index` ⇒ cùng `index [index].mp4`; link sau gặp "already been downloaded" nên **báo thành công với video của link trước** (cùng loại `BUG-046`) | `downloader/mod.rs` (`build_download_command`, `drain_child_process`) | Với `generic_video`, tên file phải có khoá riêng theo URL (hash), không tin id do yt-dlp suy từ tên file trong URL | ✅ Fixed (task `TSK-DL-CAPTURE`: `output_template`) |
+| `BUG-H33` | **`cookies.txt` chỉ dùng khi tải, không dùng khi kiểm tra link và mở playlist** ⇒ trang cần đăng nhập lỗi ngay ở bước xem thông tin; `expand_playlist` chỉ nhận cookie trình duyệt, đường `start_download` đã tắt | `downloader/mod.rs` (`fetch_video_info`), `downloader/batch.rs`, `lib.rs`, `DownloaderView.tsx` | Mọi lệnh gọi yt-dlp phải dùng chung `usable_cookies_file`; UI trước đó KHÔNG có ô chọn cookies.txt nên hint chỉ vào chỗ không tồn tại | ✅ Fixed (task `TSK-DL-CAPTURE`) |
+| `BUG-H34` | **`--concurrent-fragments` để lại file rác khi huỷ**: `.part-FragN` không nằm trong danh sách dọn của `cancel_download` | `downloader/mod.rs` (`fragment_leftovers`) | Thêm cờ yt-dlp sinh file tạm mới thì phải thêm vào luồng huỷ; chỉ so tiền tố tên file của chính job (`BUG-047`) | ✅ Fixed (huỷ thật: 6 file → 0) |
+| `BUG-H35` | **Link bắt từ trang bị 403 lại khuyên chọn cookies.txt**: job này đã gửi sẵn cookie và Referer, nên lời khuyên sai | `downloader/mod.rs` (`download_error_message`) | Với link bắt được, 403 là máy chủ từ chối; báo thẳng, không thêm cách vượt chặn | ✅ Fixed (có unit test; chưa xem lại trên UI) |
+| `BUG-H36` | **Wikimedia trả 403 với yt-dlp 2026.08.19** (bản app dùng; bản 2025.07.21 qua): thiếu User-Agent khai rõ theo chính sách của họ. Đổi UA Chrome hay tắt impersonate không giúp | `downloader/capture_rules.rs` (`declared_user_agent`), `mod.rs` | Chỉ thêm UA khai đúng danh tính cho tên miền Wikimedia; không giả dạng trình duyệt | ✅ Fixed (Commons tải thật 96,6 MB, 10:34) |
+| `BUG-H37` | **Kéo thả video vào timeline Studio ⇒ CPU 100 %, app treo ~25 phút**: `transcode_for_preview` là Tauri command **`fn` sync** ⇒ chạy trên **main thread** (UI đứng hình) + `-c:v libx264` CPU ở **res gốc** cho **TOÀN BỘ** file + `cmd.status()` (không huỷ) + tên file **nonce** (không cache). Thêm nữa 2 chỗ gọi ⇒ **2 ffmpeg song song** | `src-tauri/src/lib.rs` (`transcode_for_preview`), `dubbing/preview.rs` (mới) | Lệnh nặng phải `async` + `spawn_blocking` (xem `BUG-010`); transcode media **luôn** chạy nền, có huỷ, giới hạn luồng, cache theo (path,size,mtime) | ✅ Fixed (task `TSK-PERF-DROP`) |
+| `BUG-H38` | **Thả video lần đầu vẫn phải chờ ~15 s mới có sóng âm**: `extractMediaPreview` chạy **2 lần** vì effect deps `[filePath, mediaDuration, isActive]` — lần 1 `mediaDuration=0` ⇒ không có filmstrip, `onLoadedMetadata` set duration ⇒ effect chạy lại ⇒ **giải mã audio 2 lần** | `src/views/SublixStudioView.tsx` (effect trích preview), `dubbing/preview.rs` (`extract_media_preview_cached`) | Backend tự probe duration + cache theo (path,size,mtime) ⇒ **1 lần gọi là đủ**, lần sau trả cache tức thì; duration **không** được nằm trong deps của effect | ✅ Fixed (task `TSK-PERF-DROP`) |
+| `BUG-H39` | **3 bẫy ffmpeg làm lệnh GPU fail âm thầm**: `-hwaccel_output_format cuda` ⇒ exit **-40**; `-level 3.0` với `h264_nvenc` ⇒ exit **-22**; `-hwaccel cuvid` trên AV1/WebM ⇒ exit **-40**. Lệnh fail **vẫn tạo ra file 0 byte** ⇒ WebView2 không phát được | `dubbing/preview.rs` (`build_transcode_args`, `transcode_arg_variants`) | Không dùng 3 cờ trên; **luôn** kiểm `exit==0` **AND** file tồn tại **AND** size>0; có chuỗi phương án dự phòng (GPU scale → GPU không scale → encode GPU/giải mã CPU → CPU giới hạn luồng) | ✅ Fixed (task `TSK-PERF-DROP`) |
+| `BUG-H40` | **Timer `videoWidth === 0` kích hoạt transcode OAN cho file lớn**: timer bắn sau 1200 ms kể từ `onLoadedMetadata`, nhưng khung hình đầu chưa giải mã xong ⇒ `videoWidth` vẫn = 0 ⇒ **coi như lỗi codec** dù file phát được ⇒ mất ~9 phút GPU vô ích | `src/views/SublixStudioView.tsx` (timer + `ensurePreviewTranscode`) | Chỉ coi là lỗi khi `readyState < 2` **và** `videoWidth === 0` sau **10 s**; hỏi `probe_media_info.webview2_compatible` trước khi transcode | ✅ Fixed (task `TSK-PERF-DROP`) |
 
 ---
 
@@ -471,3 +487,61 @@
 - **Phạm vi:** lỗi ở lớp tiến trình/lịch sử, **không phải do R2-8** (bản đổi giao diện) — chỉ bị phát hiện khi verify vòng 2.
 - **Bài học:** id của task **phải unique theo lần chạy**, không dùng hằng số toàn cục cho mọi job; cửa sổ dedupe theo thời gian không phải cách khử trùng bền vững cho dữ liệu lịch sử.
 - **ĐÃ SỬA (task `TSK-FIX-BUG-R2-8-01`, 2026-10-25):** (1) `src/views/processLogic.ts` thêm 3 hàm thuần — `makeTaskRunId(prefix, startedAt, salt?)` (id duy nhất `dubbing_<ts>_<rand>`), `dedupeHistoryIds(items)` (giữ mục mới nhất, mục cũ gắn hậu tố `_2/_3` ⇒ **không mất mục**), `upsertHistoryItem(prev, item, limit)` (mục cùng id bị **thay** ⇒ 1 lần chạy = 1 mục). (2) `SublixStudioView.tsx` `notifyTaskUpdate` sinh id **mới khi bắt đầu lượt chạy** (`status=running` + `workflowType`), các cập nhật tiến độ cùng lượt giữ nguyên id. (3) `SettingsView.tsx`: đọc lịch sử cũ → `dedupeHistoryIds`; `saveToProcessHistory` → `upsertHistoryItem`; `handleStudioTaskUpdate` + listener `dubbing:progress` dùng **chung id lần chạy** (`currentRunIdRef`); listener `file_sub:progress` cũng đổi id cứng `file_sub_active` → id lần chạy (nếu không, `upsert` sẽ nuốt mất lịch sử tạo phụ đề). Test thuần: `scripts/process-tests/` **29/29** (6 case mới).
+
+---
+
+### [BUG-H37] Kéo thả video vào Studio: CPU 100 %, app treo ~25 phút (transcode preview chạy libx264 CPU đồng bộ)
+- **Ngày:** 2026-11-01 | **Phát hiện bởi:** PO (qua leader, task `TSK-PERF-DROP`) | **Sửa bởi:** worker backend (mcode điều phối) | **Status:** ✅ Fixed
+- **File:** `src-tauri/src/lib.rs` (`transcode_for_preview`), `src-tauri/src/dubbing/preview.rs` (mới), `src/views/SublixStudioView.tsx`
+- **Triệu chứng:** Kéo thả 1 video vào timeline Studio ⇒ CPU 100 %, app/máy treo rất lâu, không phản hồi (bản cũ thả là xong ngay).
+- **Root cause (4 tội lỗi cộng lại):**
+  1. `transcode_for_preview` là Tauri command `fn` **sync** ⇒ Tauri chạy command sync trên **main thread** ⇒ **UI đứng hình** (vi phạm đúng luật đã ghi ở `BUG-010`).
+  2. `-c:v libx264` (CPU) ở **độ phân giải gốc** cho **TOÀN BỘ** file ⇒ CPU 100 % hàng chục phút.
+  3. `cmd.status()` ⇒ **không huỷ được**, không có tiến trình, không giới hạn luồng.
+  4. Tên file output có **nonce** ⇒ không cache ⇒ thả lại là làm lại từ đầu.
+  Thêm nữa: **2 chỗ gọi transcode** (timer `videoWidth === 0` + `onError`) ⇒ có thể chạy **2 ffmpeg cùng lúc** trên cùng 1 file.
+- **Đo thật (ngoài app, máy 16 core + RTX 3090, file 1080p AV1 56 phút):** lệnh cũ **2,39× realtime** ⇒ **~23,5 phút** cho toàn file, 3,18 core bận (**19,9 % CPU máy**), GPU 15,5 %. Lệnh mới (NVENC + CUDA) **6,22× realtime** ⇒ **~9,0 phút**, **12,1 % CPU**, GPU 41 % peak. *(Ngoài ra: nếu WebView2 phát được codec ⇒ **không transcode** ⇒ 0 giây.)*
+- **Cách sửa:** command ⇒ `async` + `spawn_blocking`; dùng **GPU** (`-hwaccel cuda` + `h264_nvenc` + `scale=-2:720`) với chuỗi phương án dự phòng; chạy **nền** có **% tiến độ** + **nút Huỷ**; cache theo `(path, size, mtime)`; **không** transcode khi WebView2 đã phát được (xem `BUG-H40`).
+- **Bài học:**
+  1. Tauri command **sync** = chạy trên main thread = UI đứng hình. Lệnh nặng phải `async` + `spawn_blocking` (**đã có luật này từ `BUG-010`, vẫn bị vi phạm lần nữa**).
+  2. Không bao giờ transcode **toàn bộ** video bằng CPU; đo trước khi sửa để biết con số thật.
+  3. Mọi lệnh ffmpeg phải **kiểm output** (exit 0 **AND** file tồn tại **AND** size > 0) — lệnh fail vẫn tạo file 0 byte.
+
+---
+
+### [BUG-H38] Thả video phải chờ ~15 s mới có sóng âm vì `extract_media_preview` chạy 2 lần
+- **Ngày:** 2026-11-01 | **Phát hiện bởi:** coordinator (`TSK-PERF-DROP`) | **Sửa bởi:** worker backend + worker frontend | **Status:** ✅ Fixed
+- **File:** `src/views/SublixStudioView.tsx` (effect trích preview), `src-tauri/src/dubbing/preview.rs` (`extract_media_preview_cached`)
+- **Triệu chứng:** Sau khi thả video, phải chờ ~15 s mới thấy sóng âm trên timeline; tải máy 2 lần trong cùng lúc.
+- **Root cause:** effect trích preview có deps `[filePath, mediaDuration, isActive]`. Lần 1 `mediaDuration = 0` ⇒ **không** có filmstrip (điều kiện `duration > 0`); `onLoadedMetadata` set `mediaDuration` ⇒ effect **chạy lại**; guard `filmstripThumbs.length > 0 || mediaDuration <= 0` lúc này đã sai ⇒ **giải mã audio lần 2**.
+- **Cách sửa:** backend tự **probe duration** khi không được truyền ⇒ **1 lần gọi** đủ cả peaks + filmstrip; cache theo `(path, size, mtime)` (LRU 8) + **single-flight** (không spawn 2 bộ ffmpeg) + huỷ job cũ khi có file mới; frontend bỏ `mediaDuration` khỏi deps.
+- **Verify:** đo ngoài app — giải mã audio 8 kHz của file 56 phút = **14,7 s / 1,12 core** (chạy 1 lần thay vì 2).
+- **Bài học:** `duration` (hay bất kỳ giá trị **tự suy ra** nào) **không được** nằm trong deps của effect; effect phải phụ thuộc vào **danh tính** của input, không phụ thuộc vào metadata của nó.
+
+---
+
+### [BUG-H39] 3 bẫy ffmpeg làm lệnh GPU fail **âm thầm** (và tạo ra file 0 byte)
+- **Ngày:** 2026-11-01 | **Phát hiện bởi:** coordinator, đo thật ngoài app (`TSK-PERF-DROP`) | **Sửa bởi:** worker backend | **Status:** ✅ Fixed
+- **File:** `src-tauri/src/dubbing/preview.rs` (`build_transcode_args`, `transcode_arg_variants`)
+- **Triệu chứng:** Lệnh transcode "chạy nhanh" (0,3 s) nhưng **không** tạo ra video ⇒ WebView2 không phát được ⇒ đúng triệu chứng PO.
+- **Root cause / bẫy đã vấp (đều **FAIL**, không phải chậm):**
+
+  | Argv | Kết quả thật |
+  |---|---|
+  | `-hwaccel_output_format cuda` (+ `scale` hoặc không) | exit **-40** "Error reinitializing filters / Function not implemented" |
+  | `-level 3.0` (hoặc `4.0`) với `h264_nvenc` | exit **-22** "Could not open encoder before EOF" |
+  | `-hwaccel cuvid` trên file AV1 trong WebM | exit **-40** |
+
+  Lệnh fail **vẫn tạo file 0 byte** ⇒ chỉ kiểm `exit` / `exists` là không đủ.
+- **Cách sửa:** argv đã đo & chạy thật: `-y -hwaccel cuda -i IN -vf scale=-2:720 -c:v h264_nvenc -preset p4 -profile:v baseline -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart OUT.mp4` (6,4–13,1× realtime). Chuỗi dự phòng: (1) GPU + scale → (2) GPU không scale → (3) encode GPU / giải mã CPU → (4) CPU `-threads` giới hạn. Bắt buộc kiểm `exit == 0` **AND** file tồn tại **AND** `size > 0`.
+- **Bài học:** **không** suy luận "lệnh ffmpeg chạy xong" từ exit code; phải kiểm **output** thật. Và **không** thêm cờ `-level` / `-hwaccel_output_format` cho encoder NVENC.
+
+---
+
+### [BUG-H40] Timer `videoWidth === 0` kích hoạt transcode OAN cho file lớn
+- **Ngày:** 2026-11-01 | **Phát hiện bởi:** coordinator (`TSK-PERF-DROP`) | **Sửa bởi:** worker frontend | **Status:** ✅ Fixed
+- **File:** `src/views/SublixStudioView.tsx` (timer sau `onLoadedMetadata`), `src-tauri/src/dubbing/preview.rs` (`is_webview2_compatible`)
+- **Triệu chứng:** File **phát được bình thường** vẫn bị transcode (mất ~9 phút GPU vô ích); người dùng tưởng app bị treo.
+- **Root cause:** timer bắt đầu trong `onLoadedMetadata` và bắn sau **1200 ms**. Với file lớn, khung hình đầu tiên chưa giải mã xong ⇒ `videoWidth` vẫn = 0 ⇒ code coi như *"WebView2 không phát được codec"* ⇒ transcode toàn file.
+- **Cách sửa:** (1) chỉ coi là lỗi khi `readyState < 2` **và** `videoWidth === 0` **sau 10 s**; (2) hỏi backend `probe_media_info` ⇒ `webview2_compatible` (codec ∈ h264/avc1/vp8/vp9/av1 **và** container ∈ mp4/m4v/mov/webm) ⇒ **không** transcode; (3) gộp 2 nguồn kích hoạt (timer + `onError`) về **một** hàm có chống trùng ⇒ không bao giờ chạy 2 ffmpeg cùng lúc.
+- **Bài học:** Chromium/WebView2 hiện đại **đã phát được AV1/VP9/H.264**. Comment cũ trong code ("WebView2 không decode được VP9/AV1/HEVC") **đã lỗi thời** ⇒ đừng transcode theo giả định, hãy **probe codec + container** rồi mới quyết định.

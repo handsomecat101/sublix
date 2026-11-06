@@ -16,6 +16,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
 pub mod batch;
+pub mod capture;
+pub mod capture_rules;
+pub mod progress;
 pub mod reup;
 
 #[cfg(test)]
@@ -57,6 +60,9 @@ pub struct VideoInfo {
     /// `filesize`). `None` when yt-dlp cannot estimate (live streams etc.).
     /// Used by the UI to warn about disk space (BUG-051).
     pub filesize_approx: Option<u64>,
+    /// Luồng trực tiếp: tải sẽ không tự kết thúc, UI phải cảnh báo.
+    #[serde(default)]
+    pub is_live: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +82,12 @@ pub struct DownloadRequest {
     /// cũ (thiếu field) hoặc gửi `null` đều chạy y như trước.
     #[serde(default)]
     pub reup: Option<reup::ReupOptions>,
+    /// TSK-DL-CAPTURE: trang gốc của link bắt được, gửi kèm làm `--referer`.
+    #[serde(default)]
+    pub referer: Option<String>,
+    /// TSK-DL-CAPTURE: tiêu đề trang, dùng đặt tên file thay cho `index.m3u8`.
+    #[serde(default)]
+    pub title_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -675,19 +687,26 @@ pub fn platform_source_label(platform: &str) -> Option<&'static str> {
 /// Trả về `None` nếu không khớp lỗi nào đã biết.
 pub fn platform_error_hint(platform: &str, stderr: &str) -> Option<String> {
     let s = stderr.to_lowercase();
+    // Sublix không vượt DRM: báo rõ để người dùng khỏi thử lại vô ích.
+    if s.contains("drm protected") {
+        return Some(
+            "Video này được bảo vệ bằng DRM nên Sublix không tải được (và sẽ không vượt DRM)."
+                .to_string(),
+        );
+    }
     // Bilibili: "Subtitles are only available when logged in."
     if s.contains("only available when logged in") {
         return Some(
-            "Phụ đề Bilibili chỉ tải được khi ĐĂNG NHẬP (cookie SESSDATA). Hãy bật \
-             \"cookie trình duyệt\" (Edge/Chrome/Firefox) trong phần cài đặt rồi thử lại."
+            "Phụ đề Bilibili chỉ tải được khi ĐĂNG NHẬP (cookie SESSDATA). Hãy chọn file cookies.txt \
+             trong mục ⚙ Nâng cao, hoặc dùng \"Bắt video từ trang\" rồi đăng nhập trong đó."
                 .to_string(),
         );
     }
     // Douyin: "Fresh cookies (not necessarily logged in) are needed"
     if s.contains("fresh cookies") {
         return Some(
-            "Douyin cần cookie MỚI (đã đăng nhập) cho cả video lẫn phụ đề. Hãy bật \
-             \"cookie trình duyệt\" (Edge/Chrome/Firefox) trong phần cài đặt rồi thử lại."
+            "Douyin cần cookie MỚI (đã đăng nhập) cho cả video lẫn phụ đề. Hãy chọn file cookies.txt \
+             trong mục ⚙ Nâng cao, hoặc dùng \"Bắt video từ trang\" rồi đăng nhập trong đó."
                 .to_string(),
         );
     }
@@ -697,7 +716,7 @@ pub fn platform_error_hint(platform: &str, stderr: &str) -> Option<String> {
         let name = platform_source_label(platform).unwrap_or("Nền tảng này");
         return Some(format!(
             "{name} cần cookie (không nhất thiết phải đăng nhập) để tải video/phụ đề. \
-             Hãy bật \"cookie trình duyệt\" trong phần cài đặt rồi thử lại."
+             Hãy chọn file cookies.txt trong mục ⚙ Nâng cao rồi thử lại."
         ));
     }
     // Bilibili risk control: HTTP 412 (Precondition Failed) / 567 (Restricted Access)
@@ -712,7 +731,7 @@ pub fn platform_error_hint(platform: &str, stderr: &str) -> Option<String> {
     if s.contains("only works when logged-in") || s.contains("only works when logged in") {
         return Some(
             "Vimeo hiện yêu cầu ĐĂNG NHẬP mới tải được. Hãy xuất file cookies.txt \
-             (đã đăng nhập Vimeo) rồi chọn trong phần cài đặt, sau đó thử lại."
+             (đã đăng nhập Vimeo) rồi chọn trong mục ⚙ Nâng cao, sau đó thử lại."
                 .to_string(),
         );
     }
@@ -731,6 +750,13 @@ pub fn platform_error_hint(platform: &str, stderr: &str) -> Option<String> {
     // Nền tảng yt-dlp chưa có extractor (Kuaishou/Migu…) → báo thẳng, KHÔNG gợi
     // ý "cập nhật yt-dlp" (vô ích vì upstream chưa hỗ trợ).
     if s.contains("unsupported url") {
+        if platform == "generic_video" {
+            return Some(
+                "yt-dlp chưa nhận ra trang này. Hãy bấm \"Bắt video từ trang\", phát video \
+                 trong cửa sổ mở ra rồi chọn link để tải."
+                    .to_string(),
+            );
+        }
         let name = platform_source_label(platform).unwrap_or("Nền tảng này");
         return Some(format!(
             "{name} hiện chưa được yt-dlp hỗ trợ nên không tải được. Hãy thử nền tảng khác."
@@ -738,12 +764,22 @@ pub fn platform_error_hint(platform: &str, stderr: &str) -> Option<String> {
     }
     if s.contains("sign in to confirm you're not a bot") || s.contains("http error 403") {
         return Some(
-            "Nền tảng yêu cầu xác minh người dùng (HTTP 403). Hãy bật \
-             \"cookie trình duyệt\" (đã đăng nhập) trong phần cài đặt rồi thử lại."
+            "Nền tảng yêu cầu xác minh người dùng (HTTP 403). Hãy chọn file cookies.txt \
+             (đã đăng nhập) trong mục ⚙ Nâng cao rồi thử lại."
                 .to_string(),
         );
     }
     None
+}
+
+/// Lỗi tải hiển thị cho người dùng. Link bắt từ trang đã gửi sẵn cookie và Referer
+/// của phiên đang xem, nên 403 là máy chủ từ chối: bảo chọn cookies.txt là sai.
+fn download_error_message(req: &DownloadRequest, stderr: String) -> String {
+    if req.referer.is_some() && stderr.to_lowercase().contains("http error 403") {
+        return "Máy chủ video từ chối tải ngoài trình duyệt (HTTP 403), dù Sublix đã gửi cookie và trang gốc. Trang này chặn tải và Sublix không vượt chặn; thử lại cũng không giúp được."
+            .to_string();
+    }
+    platform_error_hint(get_platform(&req.url), &stderr).unwrap_or(stderr)
 }
 
 /// Build format selector arguments based on hermes-downloader
@@ -846,7 +882,7 @@ fn extract_json_object(stdout: &str) -> Option<serde_json::Value> {
 /// Fast metadata inspection (--dump-json) without downloading video.
 /// BUG-057: hard 60s watchdog — if yt-dlp hangs on a private/region-locked
 /// URL the inspector used to lock the UI forever.
-pub fn fetch_video_info(app: &AppHandle, url: &str) -> Result<VideoInfo> {
+pub fn fetch_video_info(app: &AppHandle, url: &str, cookies_file: Option<&str>) -> Result<VideoInfo> {
     // BUG-044: Validate URL to prevent shell injection — yt-dlp treats
     // any `--foo` or `-x` token as a flag. Reject anything not http(s)://.
     if !is_valid_http_url(url) {
@@ -863,6 +899,8 @@ pub fn fetch_video_info(app: &AppHandle, url: &str) -> Result<VideoInfo> {
     let cfg = crate::config::AppConfig::load(app);
     let ytdlp_bin = find_ytdlp(Some(&cfg.ytdlp_path))?;
     let url_owned = url.to_string();
+    // BUG-H33: xem thông tin phải dùng cùng cookies.txt với lúc tải.
+    let cookies_owned = usable_cookies_file(cookies_file);
 
     // Find a JS runtime for yt-dlp. YouTube 2024+ requires it for
     // dump-json extraction too.
@@ -893,6 +931,12 @@ pub fn fetch_video_info(app: &AppHandle, url: &str) -> Result<VideoInfo> {
             cmd.arg("--remote-components").arg("ejs:github");
         }
         // v0.9.5: no forced player_client — see build_download_command.
+        if let Some(agent) = capture_rules::declared_user_agent(&url_owned) {
+            cmd.arg("--user-agent").arg(agent);
+        }
+        if let Some(file) = &cookies_owned {
+            cmd.arg("--cookies").arg(file);
+        }
 
         cmd.arg("--").arg(&url_owned);
 
@@ -969,6 +1013,10 @@ pub fn fetch_video_info(app: &AppHandle, url: &str) -> Result<VideoInfo> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(hint) = platform_error_hint(platform, &stderr) {
+            warn!("fetch_video_info lỗi: {}", stderr.trim());
+            return Err(anyhow::anyhow!(hint));
+        }
         return Err(anyhow::anyhow!("Không thể lấy thông tin video: {}", stderr.trim()));
     }
 
@@ -1009,6 +1057,7 @@ pub fn fetch_video_info(app: &AppHandle, url: &str) -> Result<VideoInfo> {
     let filesize_approx = json["filesize_approx"]
         .as_u64()
         .or_else(|| json["filesize"].as_u64());
+    let is_live = json["is_live"].as_bool().unwrap_or(false);
 
     Ok(VideoInfo {
         id,
@@ -1020,7 +1069,30 @@ pub fn fetch_video_info(app: &AppHandle, url: &str) -> Result<VideoInfo> {
         url: url.to_string(),
         description,
         filesize_approx,
+        is_live,
     })
+}
+
+/// Khuôn tên file. BUG-H32: với link không có extractor riêng, yt-dlp suy id từ
+/// tên file trong URL nên mọi `.../index.m3u8` ra cùng 1 tên; link sau sẽ gặp
+/// "already been downloaded" và báo thành công với video của link trước.
+fn output_template(save_dir: &Path, req: &DownloadRequest) -> PathBuf {
+    let hinted = req.title_hint.as_deref().and_then(capture_rules::safe_title);
+    if hinted.is_none() && get_platform(&req.url) != "generic_video" {
+        return save_dir.join("%(title)s [%(id)s].%(ext)s");
+    }
+    let stem = hinted.unwrap_or_else(|| "%(title).80B".to_string());
+    save_dir.join(format!("{stem} [{}].%(ext)s", capture_rules::url_key(&req.url)))
+}
+
+/// Số phân mảnh HLS/DASH tải song song cho 1 video. Không để cao: hàng đợi đã
+/// chạy 3 video cùng lúc. Bilibili hay chặn 412 nên giữ 1 luồng.
+fn concurrent_fragments(platform: &str) -> u32 {
+    if platform == "bilibili" {
+        1
+    } else {
+        4
+    }
 }
 
 /// Helper to construct the yt-dlp Command with proper argument ordering (R2-01).
@@ -1043,7 +1115,7 @@ fn build_download_command(
     js_runtime: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new(ytdlp_bin);
-    let out_template = save_dir.join("%(title)s [%(id)s].%(ext)s");
+    let out_template = output_template(save_dir, req);
     let platform = get_platform(&req.url);
 
     // YouTube 2024+ anti-bot: JS runtime + remote challenge solver.
@@ -1072,7 +1144,22 @@ fn build_download_command(
         .arg("--no-playlist")
         .arg("--progress-template")
         .arg("download:%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s")
-        .arg("--continue");
+        .arg("--continue")
+        .arg("--concurrent-fragments")
+        .arg(concurrent_fragments(platform).to_string())
+        .arg("--socket-timeout")
+        .arg("30")
+        .arg("--retry-sleep")
+        .arg("http:exp=1:30")
+        .arg("--retry-sleep")
+        .arg("fragment:exp=1:20");
+
+    if let Some(referer) = req.referer.as_deref().filter(|r| is_valid_http_url(r)) {
+        cmd.arg("--referer").arg(referer);
+    }
+    if let Some(agent) = capture_rules::declared_user_agent(&req.url) {
+        cmd.arg("--user-agent").arg(agent);
+    }
 
     // v0.9.5: do NOT force legacy player clients for YouTube anymore.
     // The old `android,web_safari,ios` override made YouTube hide every
@@ -1276,13 +1363,14 @@ fn mark_downloaded_subtitles(
 /// chỉ dùng `cookies.txt` (Chrome/Edge chặn đọc cookie — yt-dlp#7271/#10927)
 /// và chỉ khi file thực sự tồn tại.
 fn resolve_cookie_args(req: &DownloadRequest) -> (Option<String>, Option<String>) {
-    let file = req
-        .cookies_file
-        .as_deref()
-        .map(str::trim)
+    (None, usable_cookies_file(req.cookies_file.as_deref()))
+}
+
+/// Đường dẫn cookies.txt dùng được (BUG-H33: mọi lệnh yt-dlp dùng chung hàm này).
+pub(crate) fn usable_cookies_file(file: Option<&str>) -> Option<String> {
+    file.map(str::trim)
         .filter(|cf| !cf.is_empty() && Path::new(cf).exists())
-        .map(|cf| cf.to_string());
-    (None, file)
+        .map(str::to_string)
 }
 
 fn fetch_subtitles_pass(
@@ -1477,48 +1565,24 @@ fn drain_child_process(
                 // in ra — dòng thật là "1024|223779|NA|407840.4|0". Parser chấp nhận
                 // cả dòng CÓ lẫn KHÔNG có tiền tố (không phụ thuộc version yt-dlp);
                 // chỉ nhận dòng mà 2 ô đầu là số byte hợp lệ để không dính câu khác.
-                let pct: Option<f32> = {
-                    let rest = line.strip_prefix("download:").unwrap_or(line.as_str());
-                    let parts: Vec<&str> = rest.split('|').collect();
-                    let looks_like_progress = parts.len() >= 2
-                        && parts[0].trim().parse::<u64>().is_ok()
-                        && parts[1].trim().parse::<u64>().is_ok();
-                    if looks_like_progress {
-                        let downloaded: u64 = parts[0].trim().parse().unwrap_or(0);
-                        let known_total: u64 = parts[1].trim().parse().unwrap_or(0);
-                        let estimate_total: u64 = parts.get(2)
-                            .and_then(|s| s.trim().parse().ok())
-                            .unwrap_or(0);
-                        let clean = |s: &str| {
-                            let t = s.trim();
-                            if t.is_empty() || t == "NA" || t == "0" {
-                                String::new()
-                            } else {
-                                t.to_string()
-                            }
-                        };
-                        current_speed = parts.get(3).map(|s| clean(s)).unwrap_or_default();
-                        current_eta = parts.get(4).map(|s| clean(s)).unwrap_or_default();
-
-                        let total = if known_total > 0 {
-                            known_total
-                        } else if estimate_total > 0 {
-                            estimate_total
-                        } else {
-                            0
-                        };
-                        downloaded_now = downloaded;
-                        if total > 0 {
-                            let p = (downloaded as f64 / total as f64) * 100.0;
-                            current_size = format_size_text(total);
-                            Some(p as f32)
-                        } else {
-                            Some(last_percent.max(0.0))
-                        }
-                    } else {
-                        None
+                // BUG-H31: xem `progress.rs`. Tốc độ/ETA chưa biết thì giữ giá trị
+                // gần nhất để giao diện không nhấp nháy giữa các phân mảnh.
+                let pct: Option<f32> = progress::parse_progress_line(&line).map(|p| {
+                    if let Some(speed) = p.speed {
+                        current_speed = speed;
                     }
-                };
+                    if let Some(eta) = p.eta {
+                        current_eta = eta;
+                    }
+                    downloaded_now = p.downloaded;
+                    match p.total {
+                        Some(total) => {
+                            current_size = format_size_text(total);
+                            progress::percent_of(p.downloaded, total)
+                        }
+                        None => last_percent.max(0.0),
+                    }
+                });
 
                 // Parse Destination / Merger (R2-03)
                 if let Some(pos) = line.find("[Merger] Merging formats into \"") {
@@ -1738,12 +1802,7 @@ pub fn start_download(app: AppHandle, req: DownloadRequest) -> Result<()> {
             None
         });
 
-    let valid_cookies_file: Option<String> = req
-        .cookies_file
-        .as_deref()
-        .map(str::trim)
-        .filter(|cf| !cf.is_empty() && Path::new(cf).exists())
-        .map(|cf| cf.to_string());
+    let valid_cookies_file = usable_cookies_file(req.cookies_file.as_deref());
 
     // Primary strategy:
     // If browser cookie configured, use it first.
@@ -1923,6 +1982,16 @@ pub fn start_download(app: AppHandle, req: DownloadRequest) -> Result<()> {
             .as_ref()
             .map(|p| p.exists())
             .unwrap_or(false);
+
+        // TSK-DL-CAPTURE: tải xong thì xoá ngay cookie tạm của cửa sổ bắt video.
+        // Giữ lại khi lỗi để nút Thử lại còn dùng được; khởi động app sẽ dọn nốt.
+        if final_res.is_success {
+            if let Some(file) = usable_cookies_file(req_clone.cookies_file.as_deref()) {
+                if capture::is_temp_cookie_file(&app_clone, Path::new(&file)) {
+                    let _ = fs::remove_file(&file);
+                }
+            }
+        }
 
         // v0.9.3: if yt-dlp succeeded but the path it printed is unusable
         // (console-encoding corruption of the log line), recover the real
@@ -2118,6 +2187,7 @@ pub fn start_download(app: AppHandle, req: DownloadRequest) -> Result<()> {
                 "Tải video thất bại (kiểm tra kết nối mạng hoặc bản quyền)".to_string()
             };
             warn!("❌ Downloader job {} failed: {}", job_id, err_msg);
+            let err_msg = download_error_message(&req_clone, err_msg);
             let _ = app_clone.emit(
                 "downloader:progress",
                 DownloadProgressPayload {
@@ -2186,11 +2256,13 @@ pub fn cancel_download(app: &AppHandle, id: &str) -> Result<()> {
 
     // BUG-047: only delete the residual partial files for *this* job.
     let candidates: Vec<PathBuf> = if let Some(dest) = job.dest_path.as_ref() {
-        vec![
+        let mut files = vec![
             dest.clone(),
             with_extension(dest, "part"),
             with_extension(dest, "ytdl"),
-        ]
+        ];
+        files.extend(fragment_leftovers(dest));
+        files
     } else {
         vec![]
     };
@@ -2214,6 +2286,24 @@ pub fn cancel_download(app: &AppHandle, id: &str) -> Result<()> {
         },
     );
     Ok(())
+}
+
+/// File phân mảnh dở của đúng 1 video (`<tên>.part-Frag12`, `<tên>.part-Frag12.part`).
+/// Tải song song `--concurrent-fragments` mới sinh ra các file này. Chỉ so tiền tố
+/// tên file của chính job, không quét bừa cả thư mục (BUG-047).
+fn fragment_leftovers(dest: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.part-Frag", name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
 }
 
 /// Append a partial-download extension to a path.
@@ -2718,6 +2808,20 @@ mod tests {
     }
 
     #[test]
+    fn captured_link_403_does_not_ask_for_cookies_file() {
+        let mut req: DownloadRequest = serde_json::from_value(serde_json::json!({
+            "id": "x", "url": "https://cdn.vn/a.m3u8", "format": "max",
+            "browser_cookies": null, "extract_subtitles": false
+        }))
+        .expect("request");
+        let stderr = "ERROR: unable to download: HTTP Error 403: Forbidden".to_string();
+        assert!(download_error_message(&req, stderr.clone()).contains("cookies.txt"));
+        req.referer = Some("https://a.vn/xem".to_string());
+        let msg = download_error_message(&req, stderr);
+        assert!(msg.contains("từ chối") && !msg.contains("cookies.txt"));
+    }
+
+    #[test]
     fn test_platform_error_hint_vietnamese() {
         // Các chuỗi lỗi dưới đây là output THẬT của yt-dlp 2026.08.19 chạy
         // thật trên máy (xem báo cáo) — không phải ví dụ bịa.
@@ -2753,6 +2857,12 @@ mod tests {
         assert!(h4.contains("cookie"));
 
         // Nền tảng chưa được yt-dlp hỗ trợ.
+        let drm = platform_error_hint("generic_video", "ERROR: [generic] x: This video is DRM protected")
+            .expect("DRM hint");
+        assert!(drm.contains("DRM"));
+        let unknown = platform_error_hint("generic_video", "ERROR: Unsupported URL: https://a.vn/x")
+            .expect("generic hint");
+        assert!(unknown.contains("Bắt video từ trang"));
         let h5 = platform_error_hint("kuaishou", "ERROR: Unsupported URL: https://www.kuaishou.com/x")
             .expect("hint unsupported");
         assert!(h5.contains("yt-dlp"));
@@ -2930,6 +3040,23 @@ mod tests {
         );
         assert_eq!(extract_bracketed_video_id("no-brackets.mp4"), None);
         assert!(scan_subtitle_langs(&dir, "no-brackets.mp4").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_fragment_leftovers_only_match_this_job() {
+        let dir = std::env::temp_dir().join(format!("sublix_frag_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("tạo thư mục test");
+        let dest = dir.join("a [1].mp4");
+        for name in ["a [1].mp4.part-Frag7", "a [1].mp4.part-Frag8.part", "b [2].mp4.part-Frag7"] {
+            fs::write(dir.join(name), b"x").expect("ghi file test");
+        }
+        let mut found: Vec<String> = fragment_leftovers(&dest)
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        found.sort();
+        assert_eq!(found, ["a [1].mp4.part-Frag7", "a [1].mp4.part-Frag8.part"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

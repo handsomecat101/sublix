@@ -1624,6 +1624,9 @@ fn translate_batch_via_openai_compatible(
         }
         if let Some(ref trans) = parsed[idx] {
             final_res.push(trans.clone());
+        } else if item.trim().is_empty() {
+            // Câu rỗng: không gọi API (LLM trả rỗng → lỗi parse) và không gắn nhãn "Dịch lỗi".
+            final_res.push(String::new());
         } else {
             match translate_via_openai_compatible(
                 endpoint,
@@ -1832,6 +1835,9 @@ pub fn translate_batch_via_minimax(
         }
         if let Some(ref trans) = parsed[idx] {
             final_res.push(trans.clone());
+        } else if item.trim().is_empty() {
+            // Câu rỗng: không gọi API (LLM trả rỗng → lỗi parse) và không gắn nhãn "Dịch lỗi".
+            final_res.push(String::new());
         } else {
             // Fallback for missing item
             match translate_via_minimax(item, source, target, api_key, model, glossary) {
@@ -1939,6 +1945,9 @@ pub fn translate_batch_via_ollama(
         }
         if let Some(ref trans) = parsed[idx] {
             final_res.push(trans.clone());
+        } else if item.trim().is_empty() {
+            // Câu rỗng: không gọi API (LLM trả rỗng → lỗi parse) và không gắn nhãn "Dịch lỗi".
+            final_res.push(String::new());
         } else {
             match translate_via_ollama(item, source, target, ollama_url, model, glossary) {
                 Ok(single) => final_res.push(single),

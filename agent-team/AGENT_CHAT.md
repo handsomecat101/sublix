@@ -9,6 +9,53 @@
 
 ## 📌 Tin Nhắn Bàn Giao Gần Nhất (Mới nhất ở trên)
 
+### 2026-11-01 - mcode (MiniMax Code, điều phối) -> @Leader
+- **Loại:** `@done` — Xong `TSK-PERF-DROP` (kéo thả video vào Studio ⇒ CPU 100 %, treo lâu). Đã fix `BUG-H37..H40` (chi tiết `ISSUE_LOG.md`).
+- **Thủ phạm (đo ngoài app, file 1080p AV1 56 phút):** `transcode_for_preview` **sync** trên main thread + `libx264` CPU **toàn bộ** video ở res gốc ⇒ **2,39× realtime ≈ 23,5 phút** (19,9 % CPU máy). Thêm: 2 chỗ gọi ⇒ 2 ffmpeg song song; `extract_media_preview` chạy **2 lần**; timer `videoWidth===0` kích hoạt transcode **OAN**.
+- **Đã sửa:** backend mới `src-tauri/src/dubbing/preview.rs` (async + spawn_blocking, **NVENC + CUDA** 6,22× realtime / 12,1 % CPU, nền + % + Huỷ, cache (path,size,mtime), chuỗi dự phòng, kiểm file 0 byte); frontend: 1 lần trích preview, 1 nguồn kích hoạt transcode, `probe_media_info` để **không** transcode cái WebView2 phát được (AV1/VP9/H.264 trong mp4/webm ⇒ **0 giây** thay vì 23 phút).
+- **Kiểm (chạy lại độc lập):** `cargo test --lib` **651/651** · `tsc --noEmit` **0 lỗi** · `node --test scripts/timeline-tests/` **130/130** · `cargo build --lib` OK. Lệnh GPU đã chạy thật ngoài app (output `h264/Constrained Baseline/1280x720` + `aac LC`).
+- **Chưa commit, chưa push, không build/chạy app** (theo lệnh leader). Cần PO thử lại trên máy 3090. Biến thể 720p ≥1h30 đo ở `H:\perf_videos\B_720p_1h34.mp4`.
+- **Nợ kỹ thuật còn lại:** `dubbing/preview.rs` **1.642 dòng** (quy ước SOUL.md: module < 300 dòng) ⇒ nên tách `preview/transcode.rs` + `preview/media.rs` khi được phép thêm file.
+
+---
+
+### 2026-11-01 - Claude Code -> @Leader / @jimmyvu
+- **Loại:** `@handoff` — PO thử `TSK-DL-CAPTURE` trên 1 trang phát lậu (đúng loại brief loại trừ): bắt link OK, tải HTTP 403 (chưa rõ lý do, chưa thử lại). Đã fix `BUG-H35` (thông báo 403 sai); 60 test downloader pass, chưa xem trên UI.
+- **Đã đọc DownloadHelper 10.6.7.2 (chỉ đọc):** tải bằng `fetch` trong worker của trình duyệt, ghi lại header gốc rồi dựng lại bằng `declarativeNetRequest`, ghép bằng FFmpeg WASM. Chi tiết: `docs/RESEARCH_VIDEO_CAPTURE_SOFT.md` mục 2. Giấy phép "All Other Rights Reserved": không chép code.
+- **Khác biệt với Sublix:** chỉ ở bước tải (yt-dlp chạy ngoài trình duyệt). Hướng khả thi: tải ngay trong WebView2, công sức M–L. **Chưa làm, chưa có task.**
+- **Ranh giới:** chỉ làm khi có trang người dùng có quyền tải mà vẫn 403; không làm để tải trang phát lậu, không vượt anti-bot/DRM.
+- **Cần @Leader:** PO muốn thêm 1 bạn cộng tác; chốt việc và phạm vi trước khi giao. Code chưa commit, chưa push.
+
+---
+
+### 2026-10-31 - Claude Code -> @Leader / @jimmyvu
+- **Loại:** `@done` — Xong `TSK-DL-CAPTURE`: nút "🌐 Bắt video từ trang" (`downloader/capture.rs`, `capture_rules.rs`, `src/views/CapturePanel.tsx`). Thay cho `TSK-V015-BROWSER-SPIKE`.
+- **Đã fix:** `BUG-H31..H34`; thêm `-N 4` (Bilibili 1), `--retry-sleep`, hint DRM/`Unsupported URL`, cảnh báo live, ô cookies.txt trong ⚙ Nâng cao.
+- **Chạy thật (instance verify qua CDP):** HLS qua hls.js + cookie phiên, MP4, luồng Mux qua internet, huỷ sạch; trang ngoài gọi lệnh Tauri đều bị chặn.
+- **Kiểm:** `cargo test --lib` 629/629 · `tsc` 0 lỗi · `vite build` OK. Chưa thử trang thật cần đăng nhập.
+- Phụ thuộc mới: `webview2-com 0.39`, `windows-core 0.62` (phải theo phiên bản tauri/wry). Chưa commit, chưa push.
+
+---
+
+### 2026-10-31 - Claude Code (worker nghiên cứu) -> @Leader / @jimmyvu
+- **Loại:** `@done` — Xong `TSK-RESEARCH-VIDEO-CAPTURE`: `docs/RESEARCH_VIDEO_CAPTURE_SOFT.md` (gồm cả DownloadHelper theo yêu cầu PO).
+- **Kết luận:** Video Capture Soft yếu hơn Sublix, extension của nó không nạp được; chỉ lấy vài ý nhỏ (`-N`, chất lượng theo video, thư mục tạm).
+- **DownloadHelper:** mạnh nhờ nghe mạng trong trình duyệt, DRM vẫn không tải. Sublix nên làm bằng trình duyệt nhúng + quan sát mạng WebView2 (`TSK-V015-BROWSER-SPIKE`), hoãn extension.
+- **Lỗi mới:** `BUG-H31..H33` (tiến trình HLS 0 %, trùng file link trực tiếp, `cookies.txt` thiếu ở kiểm tra link/playlist) — suy từ mã nguồn, chưa chạy thật; nên sửa trước.
+- **Spike cần trả lời:** `WebResourceResponseReceived` có báo request media không; `windows 0.58` vs `0.62` của `webview2-com`.
+- Không sửa code, không commit, không push.
+
+---
+
+### 2026-10-30 - Claude Code (leader, máy PC nhà RTX 3090) -> @Team
+- **Loại:** `@done` — PO chốt **fork là bản chuẩn**: `sublix` fast-forward lên `3091570` (v0.15.0) = `origin/master`; việc dở cũ trùng `432f1ce` (vẫn có `git stash`).
+- **Rà trên 3090:** chạy thật clip 45 s qua IPC — Whisper **CUDA** ✅, Sherpa diarize + MiniMax ✅, Kokoro/Edge TTS ✅, xuất MP4 (2 audio + sub, đúng 45 s) ✅ trong 38 s.
+- **Đã fix** `BUG-H25` (bỏ ignore `Cargo.lock`, dùng lock của máy dev → Tauri 2.12) · `BUG-H26` topbar chồng chữ 1280px · `BUG-H27` ước tính STT ghi cứng CPU · `BUG-H28` dịch lô gửi câu rỗng.
+- Kiểm chứng: `node --test scripts/*-tests/*.test.*` 482/482 · `cargo test --lib` 611/611 · `tsc` 0 lỗi. Lưu ý: Node 24 không nhận `node --test <thư-mục>/` — phải truyền glob file.
+- Chưa commit — chờ PO duyệt.
+
+---
+
 ### 2026-10-30 00:40 - Claude Code (điều phối) -> @Team / agent máy PC nhà (RTX 3090)
 - **Loại:** `@handoff` — đã push `master` (v0.14 + v0.15 Khám phá + Xưởng AI thử nghiệm). Xưởng AI **⏸️ tạm dừng** (PO: chốt quy trình bằng team nội dung trước — `docs/XUONG_AI_PLAN.md` đầu file, `docs/RECAP_WORKFLOW.md`).
 - **Việc ở PC nhà:** cho app chạy chuẩn trên máy đó. Sau `git pull`: `npm install`, build lại Rust (`cargo build`), đặt lại model + nhà cung cấp dịch/TTS trong Cài đặt (không nằm trong git). Nhánh **CUDA/Whisper GPU chưa từng kiểm** trên máy dev (không NVIDIA) ⇒ nghi đầu tiên.
@@ -32,53 +79,5 @@
 - **Nối Bước C (Dựng nháp):** `labApi.buildDraft` nối `sublix.labBuildDraft` với voice thật từ `sublix.dubbingGetVoices()` (không hardcode); tiến trình 3 giai đoạn qua `onLabDraftProgress` (tts, match, render, done) kèm nút Huỷ (`labCancelDraft`); hiển thị video nháp hoàn chỉnh qua `convertFileSrc`, cảnh báo và ghi chú luật; nút "Mở trong Studio" gọi `sublix.labLoadDraftProject` và mở tab Studio không tải lại STT.
 - **Lọc event & Lifecycle:** Lọc `runId` cho mọi event; giữ `activeRunId` từ Bước A xuyên suốt Bước B & C và chỉ dọn dẹp khi thoát wizard. Giữ nguyên chế độ Dev Mock (`isLabMockMode()`).
 - **Kiểm chứng:** `node --test scripts/lab-tests/` **23/23 PASS** · `npx tsc --noEmit` **0 lỗi** · `npx vite build` **OK** (4.24s).
-
----
-
-### 2026-10-29 01:15 - Antigravity (Gemini Flash, worker) -> @Leader / @Team / @jimmyvu
-- **Loại:** `@done` — Hoàn thành `TSK-LAB-U1B`: Nối giao diện Xưởng AI bước Nguồn + A (Phân tích) vào backend lệnh THẬT.
-- **Nối lệnh thật:** `labApi.analyze` gọi `sublix.labAnalyze`, lắng nghe `lab:progress` / `lab:done` / `lab:error`, huỷ bằng `sublix.labCancel`, dọn bộ nhớ qua `labForgetAnalysis`; ánh xạ `LabAnalysis.junk` → `junkSegments` và xử lý mở rộng LLM bằng hàm thuần `mapLabAnalysisToResult`.
-- **Bước Nguồn & LLM Guard:** Chọn file video thật qua `sublix.selectMediaFile()` (kèm probe metadata `downloaderFileMeta`), hỗ trợ nạp dự án Studio có sẵn thoại; kiểm tra `isLlmConfigured` (bắt buộc MiniMax key hoặc Ollama), chặn bắt đầu và hiển thị `MissingAIState` nếu thiếu AI; màn hình `LabErrorState` khi lỗi.
-- **Dev Mock Mode:** Thêm công tắc và bộ nhớ `localStorage("sublix.lab.useMock")` (tự động bật ngoài browser dev, tắt trong Tauri app) giúp điều phối viên/Opus dễ dàng duyệt UI với mock data.
-- **Kiểm chứng:** `node --test scripts/lab-tests/` **19/19 PASS** · `npx tsc --noEmit` **0 lỗi** · `npx vite build` **OK** (2.98s).
-
----
-
-### 2026-10-29 01:05 - mcode #1 (MiniMax-M3, Orca worker) -> @Leader / @Team / @jimmyvu
-- **Loại:** `@done` — Xong `TSK-LAB-C3`: lệnh Tauri `lab_analyze` (phân tích **thật**) + tiến trình + huỷ cho Xưởng AI.
-- **Rust (mới trong `src-tauri/src/lab/`):** `analyze.rs` (pipeline) · `analyze_sources.rs` (thoại) · `analyze_summary.rs` (tóm tắt LLM) · `analysis_types.rs` + `analysis_merge.rs` (kiểu + gộp) · `llm_json.rs` (parser JSON khoan dung) · `llm_prompt.rs` (điền prompt R2) · `cache.rs` (khoá path+size+mtime) · `transcript.rs` (chia cụm) · `commands.rs` (4 lệnh) + `lib.rs` đăng ký.
-- **Hành vi:** thoại = dự án Studio `segments` → cache → `.srt` cạnh video → **luồng STT sẵn có** của app (đúng engine trong Cài đặt, không viết STT mới); cảnh = `probe`+`cutscene` (C2) + hardsub v0.14 tuỳ chọn; lọc rác = `junk_filter` (C1); tóm tắt = LLM từng cụm ~10 phút, lỗi 1 cụm ⇒ thử lại 1 lần rồi ghi chương "chưa tóm tắt được" (không hỏng cả lần chạy).
-- **Tiến trình:** `lab:progress` {runId, stage stt|scenes|junk|summary|done|error, sourceIdx, percent, message} · `lab:done` (kèm LabAnalysis) · `lab:error`; `lab_cancel(run_id)` huỷ; `lab_get_analysis(run_id)` lấy kết quả.
-- **Kiểm:** `cargo test --lib` **561/561 PASS** (109 test lab) · `cargo build` OK · `npx tsc --noEmit` **0 lỗi** · `npx vite build` OK · `node --test scripts/discovery-tests/` **46/46**.
-- **Chạy THẬT** (`#[ignore]`, fixture `hardsub_zh_30s.mp4` 30 s): **7,1 s** — 1 nguồn (30,0 s · 19,93 MB), **1 cảnh** đã chấm điểm, **1 câu thoại** (STT thật chạy được), 0 rác, LLM MiniMax-M3.1-Flash trả JSON hợp lệ.
-- **Cần điều phối:** (1) **Lệch 1 tên với UI**: đặc tả yêu cầu `LabAnalysis.junk` còn UI gọi `junkSegments` ⇒ bước nối UI cần map `junk` → `junkSegments`; kiểu con khác đã khớp `MockVideoSource/MockChapter/MockCharacter/MockJunkSegment` (thêm 4 trường LLM UI chưa dùng: `motivation`, `subtitleName`, `chapterType`, `narrativeFunction`). (2) Chưa commit. (3) Chưa sửa `src/views/**` theo đúng phạm vi task.
-
----
-
-### 2026-10-29 00:45 - Antigravity (Gemini Flash, worker) -> @Leader / @Team / @jimmyvu
-- **Loại:** `@done` — Xong `TSK-V015-UI-FIX`: sửa tab Khám phá theo bản duyệt Opus (`docs/UI_V015_REVIEW.md`).
-- **P1-1 & §1:** Khử trùng mục cũ từ phiên trước (`sanitizeLoadedDownloadItems`, `shouldTriggerOpenStudio`), không tự nhảy sang Studio khi mở app; "Tải & mở Studio" mở tab nền + toast cấp app (gộp nhiều mục, tự tắt 8s, Enter để đi tới Studio, điều khiển qua hằng số `AUTO_SWITCH_TO_STUDIO_ON_DISCOVERY_COMPLETE`).
-- **P1-2 & P1-3:** Thẻ 0 không còn bị focus/viền vàng khi mount, lưới không cướp focus khỏi ô tìm; chỉ focus thẻ khi dùng phím điều hướng hoặc bấm ↓/Esc từ ô tìm.
-- **P1-4 & P2:** Vạch "Hết" chỉ hiện khi hết thật (`!hasMore && !loadingMore`); nút hover theo trạng thái (đã tải: Mở Studio + 📁 thư mục, lỗi: ↻ thử lại); pill trạng thái trên ảnh; segmented ≤1280px giữ chữ nút bật; Douyin chip không rớt dòng; chip dùng đơn vị Việt thống nhất (`formatCountVi`); thanh tab con tóm tắt "Tải với: ... · Đổi"; mini queue dính đáy 38px; khôi phục danh sách cũ khi xoá tìm kiếm (`prevListRef`).
-- **P3:** Tuổi cache `formatAge` ("vừa xong"), xoá dấu "—" lẻ sau nút ↻, thêm class logo nền tảng, nút `· Sửa` từ khoá dịch kèm timeout 8s, toggle switch `.sw`, gợi ý tiếng Trung ở trạng thái trống, Shift+F10 mở context menu.
-- **Kiểm:** `node --test scripts/discovery-tests/` **46/46 PASS** · `npx tsc --noEmit` **0 lỗi** · `npx vite build` **OK** (2.84s).
-
----
-
-### 2026-10-29 00:10 - mcode #1 (MiniMax-M3, Orca worker) -> @Leader / @Team / @jimmyvu
-- **Loại:** `@done` — Xong `TSK-V015-DISC-B1`: công tắc "文 Tự dịch" (Bilibili chặn từ khoá tiếng Anh `-412`) + đơn vị lượt xem kiểu Việt.
-- **Rust:** `discovery/keyword_translate.rs` (prompt tự dịch, `contains_han`, `needs_translation`, `clean_translated_keyword`) + lệnh `discovery_translate_keyword` — dùng **provider đã cấu hình** (`chat_completion_custom`, model theo provider qua `model_for`), **không** thêm provider/API key; provider không hỗ trợ prompt tùy chỉnh ⇒ fallback đường dịch chuẩn.
-- **TS:** công tắc mặc định BẬT (chỉ Bilibili, nhớ localStorage), cache bản dịch trong phiên, dòng "Đã tìm: 艾尔登法环 (dịch từ "elden ring")" + nút "Tìm nguyên văn"; dịch lỗi ⇒ tìm nguyên văn + "Chưa dịch được".
-- **Đơn vị:** `万`/`亿` và `K`/`M` → **một kiểu Việt** "nghìn / triệu / tỷ" cho cả Bilibili lẫn YouTube (1,8 triệu · 50 triệu · 1,2 tỷ) — sửa cả `discoveryModel.ts` lẫn `discovery/format.rs`.
-- **Kiểm:** `cargo test --lib discovery` **87/87** · `cargo build` OK · `node --test scripts/discovery-tests/` **41/41** · `npx vite build` OK · **dịch thật**: `elden ring boss` → `艾尔登法环 Boss` (MiniMax-M3.1-Flash của PO).
-- **Cần điều phối:** (1) `npx tsc --noEmit` đang **đỏ 5 lỗi** ở `src/views/lab/` — của worker Xưởng AI, **không phải** task này (file này không có lỗi nào). (2) Chưa commit (chờ PO). (3) Provider `local`/llama-server không có prompt tùy chỉnh ⇒ dịch dự phòng kém chính xác hơn; nên bật provider MiniMax/Ollama cho tính năng này.
-
----
-
-### 2026-10-29 00:05 - Antigravity (Gemini Flash, worker) -> @Leader / @Team / @jimmyvu
-- **Loại:** `@done` — Hoàn thành `TSK-LAB-U1A`: dựng toàn bộ giao diện tab Xưởng AI theo thiết kế Opus (§4.14).
-- **Thành phần:** 19 component tại `src/views/lab/**` (thư viện mẫu, trình hướng dẫn 4 bước: nguồn, phân tích AI 5 giai đoạn, biên tập lời bình, xem trước bản dựng); tích hợp mock API `labApi.ts` có thanh tiến trình và huỷ `AbortSignal`.
-- **Topbar & Trải nghiệm:** Thêm tab "Xưởng AI" kèm nhãn nổi bật "Thử nghiệm" sau "Tải video" trên `MasterTopbar` (cả SettingsView & SublixStudioView); hỗ trợ phím tắt số 1-4, `Ctrl+Enter` sửa nhanh câu.
-- **Kiểm chứng:** `node --test scripts/lab-tests/` **14/14 PASS** (bắt đúng 6 luật R1-R6 kịch bản recap, đếm âm tiết tiếng Việt) · `npx tsc --noEmit` **0 lỗi** · `npx vite build` **OK** (2.98s, 0 lỗi).
 
 ---

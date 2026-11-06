@@ -101,6 +101,26 @@
   justify-content: center;
   gap: 8px;
   min-width: 0;
+  /* Hẹp quá thì cắt gọn, không đè lên tab "Cài đặt" / pill trạng thái. */
+  overflow: hidden;
+}
+
+/* Cửa sổ mặc định 1280px không đủ chỗ cho 7 tab (thêm "Xưởng AI" từ v0.15)
+   ⇒ thu gọn: bỏ chữ thương hiệu (giữ logo + version), nhãn tag và bớt padding tab. */
+@media (max-width: 1440px) {
+  .master-topbar {
+    gap: 10px;
+  }
+  .master-brand-title,
+  .master-tab-tag {
+    display: none;
+  }
+  .master-topbar-tabs {
+    margin-left: 0;
+  }
+  .master-tab {
+    padding: 6px 8px;
+  }
 }
 
 .master-topbar-right {

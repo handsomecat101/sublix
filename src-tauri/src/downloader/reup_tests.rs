@@ -17,6 +17,8 @@ fn req_with(reup: reup::ReupOptions) -> DownloadRequest {
         extract_subtitles: false,
         subtitle_langs: None,
         reup: Some(reup),
+        referer: None,
+        title_hint: None,
     }
 }
 

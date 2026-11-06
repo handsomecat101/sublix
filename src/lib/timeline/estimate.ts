@@ -271,6 +271,19 @@ export function parseRtfFromNote(note: string, lang?: string): number | null {
 }
 
 /**
+ * Đọc RTF khi chạy GPU từ `rtf_note` (vd "… · 0,02 trên RTX 3090 CUDA").
+ *
+ * @param note Chuỗi rtf_note.
+ * @returns RTF trên CUDA hoặc null nếu catalog chưa đo engine này trên GPU.
+ */
+export function parseCudaRtfFromNote(note: string): number | null {
+  const match = /(\d+(?:[.,]\d+)?)\s*trên[^·—]*CUDA/i.exec(note ?? "");
+  if (!match) return null;
+  const rtf = Number(match[1].replace(",", "."));
+  return Number.isFinite(rtf) && rtf > 0 ? rtf : null;
+}
+
+/**
  * Ước tính giây cho bước Nhận dạng giọng nói, PHÂN BIỆT THEO ENGINE.
  *
  * @param mediaDurationSec Độ dài media (giây).
@@ -278,6 +291,7 @@ export function parseRtfFromNote(note: string, lang?: string): number | null {
  * @param overrides        Số đo được của máy người dùng.
  * @param rtfNote          Chuỗi rtf_note từ catalog (nguồn sự thật cho RTF).
  * @param lang             Ngôn ngữ nguồn để chọn đúng số RTF theo ngôn ngữ.
+ * @param gpu              Máy chạy STT bằng CUDA (dùng RTF GPU nếu catalog có).
  */
 export function estimateSttSeconds(
   mediaDurationSec: number,
@@ -285,9 +299,11 @@ export function estimateSttSeconds(
   overrides: Record<string, number>,
   rtfNote?: string,
   lang?: string,
+  gpu: boolean = false,
 ): number {
   const measured = overrides[rateKey("stt", engineId)];
-  const rtf = measured ?? parseRtfFromNote(rtfNote ?? "", lang) ?? DEFAULT_STT_RTF;
+  const gpuRtf = gpu ? parseCudaRtfFromNote(rtfNote ?? "") : null;
+  const rtf = measured ?? gpuRtf ?? parseRtfFromNote(rtfNote ?? "", lang) ?? DEFAULT_STT_RTF;
   return Math.max(0, mediaDurationSec) * rtf;
 }
 
@@ -359,6 +375,8 @@ export interface EstimateInput {
   sttEngineId: string;
   /** `rtf_note` của engine từ catalog (nguồn sự thật cho RTF). */
   sttRtfNote?: string;
+  /** Máy chạy STT bằng CUDA (NVIDIA + không ép CPU). */
+  sttGpu?: boolean;
   /** Ngôn ngữ nguồn (để chọn RTF theo ngôn ngữ trong catalog). */
   sourceLang?: string;
   /** Model dịch. */
@@ -383,17 +401,20 @@ export function buildEstimates(input: EstimateInput): {
   totalSeconds: number;
 } {
   const steps: StepEstimate[] = [];
+  // Chỉ báo CUDA khi catalog có số đo GPU của engine này; engine chưa đo GPU vẫn tính như CPU.
+  const sttOnGpu = !!input.sttGpu && parseCudaRtfFromNote(input.sttRtfNote ?? "") !== null;
 
   steps.push({
     id: "stt",
     label: "Nhận dạng",
-    detail: `${input.sttModel} · CPU`,
+    detail: `${input.sttModel} · ${sttOnGpu ? "CUDA" : "CPU"}`,
     seconds: estimateSttSeconds(
       input.mediaDurationSec,
       input.sttEngineId,
       input.overrides,
       input.sttRtfNote,
       input.sourceLang,
+      sttOnGpu,
     ),
   });
 

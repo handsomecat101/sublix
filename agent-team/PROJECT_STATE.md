@@ -63,7 +63,6 @@
 | ID | Task | Agent dự kiến | Priority | Ghi chú ngắn |
 |----|------|---------------|----------|--------------|
 | `TSK-V015-DISC-B` | v0.15 nấc B — danh mục, tự dịch từ khoá Việt→Trung, YouTube hot (API key tuỳ chọn) | mcode / agy | 🟡 MEDIUM | sau nấc A |
-| `TSK-V015-BROWSER-SPIKE` | v0.15 nấc C — thử trình duyệt nhúng (TikTok/Douyin) + nút "Tải video đang xem"; trang ngoài KHÔNG có quyền gọi lệnh Tauri | agy / Sonnet | 🟢 LOW | độc lập, thử kỹ thuật 1 ngày |
 | `TSK-BATCH` | Batch: chạy lồng tiếng cả danh sách video 1 lần (gộp `TSK-022.2`) | — | 🟡 MEDIUM | sau v0.15 |
 | `TSK-RECAP-CONTENT-TEAM` | **PO chốt 2026-10-30:** chốt quy trình recap bằng 1 team nội dung (người + agent đóng vai: nắm cốt truyện · xem gameplay · viết lời bình · dựng) làm thử video thật TRƯỚC; ổn mới làm phần mềm | PO + điều phối | 🟡 MEDIUM | `docs/RECAP_WORKFLOW.md`; C5 dở ở nhánh `wip/lab-c5` |
 | `TSK-AI-RECAP-1` | Dựng AI nấc 1: reel highlight từ gameplay dài (chia cảnh + lọc cutscene + 9:16 + chữ nhảy) | — | 🟡 MEDIUM | `docs/GAME_RECAP_RESEARCH.md` — cần kế hoạch chi tiết |
@@ -78,6 +77,10 @@
 
 | ID | Task | Agent | Ngày xong | Kết quả / Version (1 câu ngắn) |
 |----|------|-------|-----------|--------------------------------|
+| `TSK-PERF-DROP` | Kéo thả video vào timeline Studio ⇒ CPU 100 %, treo lâu — đo ngoài app rồi sửa (`BUG-H37..H40`) | mcode + 2 worker | 2026-11-01 | ✅ `dubbing/preview.rs` (async+spawn_blocking, NVENC/CUDA 6,22× realtime, nền+%+Huỷ, cache, dự phòng) · transcode cũ **2,39× ≈ 23,5 phút** (19,9 % CPU) → mới **6,22× ≈ 9 phút** (12,1 % CPU) + file WebView2 phát được ⇒ **0 giây**; `cargo test --lib` **651/651** · `tsc` 0 lỗi · `node --test` **130/130**. Chưa commit, chưa chạy app |
+| `TSK-DL-CAPTURE` | Cửa sổ "Bắt video từ trang" (WebView2 nghe mạng) + sửa `BUG-H31..H34` + `-N 4`, báo DRM/live, ô cookies.txt | Claude Code | 2026-10-31 | ✅ Chạy thật: HLS `blob:` kèm cookie, MP4, luồng Mux qua internet, huỷ sạch; trang ngoài bị chặn IPC. Chưa commit |
+| `TSK-RESEARCH-VIDEO-CAPTURE` | Nghiên cứu Video Capture Soft + DownloadHelper cho downloader | Claude Code (worker) | 2026-10-31 | ✅ `docs/RESEARCH_VIDEO_CAPTURE_SOFT.md` — top-5 ưu tiên; ghi `BUG-H31..H33`; hướng bắt link: trình duyệt nhúng + quan sát mạng WebView2 |
+| `TSK-PC3090-ENV` | Tích hợp fork làm bản chuẩn + rà lỗi chạy trên PC nhà RTX 3090 | Claude Code (leader) | 2026-10-30 | ✅ Pipeline thật 45 s OK (CUDA STT→MiniMax→Kokoro→xuất); fix `BUG-H25..H30` |
 | `TSK-LAB-R3` | Nghiên cứu quy trình recap cốt truyện game nhiều vai AI | Opus | 2026-10-30 | ✅ `docs/RECAP_WORKFLOW.md` — 6 bước, 2 điểm duyệt, chi phí 10 giờ, 11 việc R3-x |
 | `TSK-LAB-C4` | Viết lời bình + dựng nháp (TTS thật → khớp cảnh → dự án Studio) | mcode + OpenCode | 2026-10-29 | ✅ `166e6d5` — dựng thật 36 s → video 11,6 s |
 | `TSK-LAB-U1D` | Mở trong Studio nạp SẴN lời bình + sửa 3 lỗi nhỏ của U1C | Antigravity | 2026-10-29 | ✅ mapDubbingProjectToPersistedTab nạp sẵn segments/speakers vào Studio; buffer sự kiện lab; bắt lỗi runId/draftPath; 25/25 test lab PASS; 84/84 studio-tabs PASS; tsc/vite build OK |

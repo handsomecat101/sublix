@@ -385,6 +385,8 @@ pub fn generate_file_subtitles(
         return Err("Tiến trình tạo phụ đề cho tệp đang chạy. Vui lòng đợi hoàn tất.".to_string());
     }
     let _running_guard = FileSubGuard;
+    // BUG-H29: cờ huỷ cũ của Studio không được làm bước dịch trả rỗng.
+    crate::dubbing::clear_stale_cancel();
 
     let t_start = Instant::now();
     let media_path = PathBuf::from(&input_path);

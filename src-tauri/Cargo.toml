@@ -57,6 +57,10 @@ windows = { version = "0.58", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
+# TSK-DL-CAPTURE: nghe response mạng + đọc cookie của cửa sổ bắt video.
+# Phải trùng phiên bản tauri/wry đang dùng (webview2-com 0.39 đi với windows-core 0.62).
+webview2-com = "0.39"
+windows-core = "0.62"
 
 # === M2.5: Live capture → STT → overlay (real-time) ===
 crossbeam-channel = "0.5"  # For stop signal + chunk queue
