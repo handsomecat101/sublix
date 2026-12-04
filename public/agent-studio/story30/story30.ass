@@ -1,0 +1,24 @@
+[Script Info]
+Title: Tín Hiệu Từ Ngày Mai - Demo 30s (Dzine Character Lock)
+ScriptType: v4.00+
+PlayResX: 1280
+PlayResY: 720
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: CinemaSub,Segoe UI,30,&H00F6F0E4,&H003DD4F3,&H000D0A08,&H960A0908,-1,0,0,0,100,100,0,0,1,2.2,1.2,2,48,48,34,1
+Style: SceneTag,Segoe UI,18,&H007CC5F3,&H00FFFFFF,&H000A0908,&H80000000,-1,0,0,0,100,100,0.4,0,1,1.4,0,7,28,28,22,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.20,0:00:05.80,SceneTag,,0,0,0,,{\fad(200,200)}CẢNH 1 · TRẠM QUỸ ĐẠO SỐ 7 (KHÓA NHÂN VẬT: MINH KHÔI)
+Dialogue: 0,0:00:00.40,0:00:05.80,CinemaSub,,0,0,0,,{\fad(250,250)}Năm 2099, trạm quỹ đạo số 7 trôi lặng lẽ trên biển mây bão.
+Dialogue: 0,0:00:06.20,0:00:11.80,SceneTag,,0,0,0,,{\fad(200,200)}CẢNH 2 · TÍN HIỆU LẠ
+Dialogue: 0,0:00:06.20,0:00:11.80,CinemaSub,,0,0,0,,{\fad(250,250)}Minh Khôi bắt được một tín hiệu cấp cứu... gửi từ chính 24 giờ sau.
+Dialogue: 0,0:00:12.20,0:00:17.80,SceneTag,,0,0,0,,{\fad(200,200)}CẢNH 3 · CẢNH BÁO TỪ ARIA-9
+Dialogue: 0,0:00:12.20,0:00:17.80,CinemaSub,,0,0,0,,{\fad(250,250)}ARIA-9 cảnh báo: nếu mở khóa dữ liệu, lưới điện thành phố sẽ sụp đổ.
+Dialogue: 0,0:00:18.20,0:00:23.80,SceneTag,,0,0,0,,{\fad(200,200)}CẢNH 4 · QUYẾT ĐỊNH TÁO BẠO
+Dialogue: 0,0:00:18.20,0:00:23.80,CinemaSub,,0,0,0,,{\fad(250,250)}Nhưng Khôi vẫn kéo cần phát sóng — truyền thẳng cảnh báo xuống mặt đất!
+Dialogue: 0,0:00:24.20,0:00:29.80,SceneTag,,0,0,0,,{\fad(200,200)}CẢNH 5 · BÌNH MINH MỚI
+Dialogue: 0,0:00:24.20,0:00:29.80,CinemaSub,,0,0,0,,{\fad(250,250)}Bình minh bừng sáng qua tầng mây. Một quyết định nhỏ đã cứu cả tương lai.

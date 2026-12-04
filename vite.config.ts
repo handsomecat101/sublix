@@ -3,6 +3,8 @@ import react from "@vitejs/plugin-react";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
+// @ts-expect-error process is a nodejs global
+const morpheusTarget = process.env.MORPHEUS_GATEWAY_URL || "http://127.0.0.1:9119";
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
@@ -24,6 +26,12 @@ export default defineConfig(async () => ({
           port: 1421,
         }
       : undefined,
+    proxy: {
+      "/api": {
+        target: morpheusTarget,
+        ws: true,
+      },
+    },
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],

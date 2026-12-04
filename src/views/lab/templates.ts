@@ -15,6 +15,19 @@ export interface LabTemplate {
 
 export const LAB_TEMPLATES: LabTemplate[] = [
   {
+    id: "ai-agent-studio",
+    icon: "🤖",
+    title: "Xưởng Phim AI Agent (OpenMontage)",
+    oneLine:
+      "Cộng tác cùng AI Director: khóa nhân vật & bối cảnh, biên dịch prompt Dzine v2.0 và dựng storyboard trước khi vào Timeline",
+    outputSummary: "Dự án Multi-Track hoàn chỉnh (21:9 / 16:9 / 9:16)",
+    inputRequired: "Chỉ cần ý tưởng hoặc câu chuyện ngắn bằng tiếng Việt",
+    processingNote: "Tích hợp OpenMontage Pipeline & Dzine Automation v2.0",
+    enabled: true,
+    tag: "AI Agent-First",
+    stepsCount: 6,
+  },
+  {
     id: "recap-game",
     icon: "🎮",
     title: "Recap cốt truyện game",
