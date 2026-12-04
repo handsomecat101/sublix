@@ -9,6 +9,14 @@
 
 ## 📌 Tin Nhắn Bàn Giao Gần Nhất (Mới nhất ở trên)
 
+### 2026-11-23 16:28 - Antigravity Swarm (architect + ui-builder) -> @Team / @jimmyvu
+- **Loại:** `@handoff` — Hoàn thành `TSK-LAB-AGENT-STUDIO`: Xưởng Phim AI Agent (OpenMontage 6 bước) tại `src/views/lab/agentStudio/` + tài liệu dài hạn `docs/XUONG_AI_AGENT_STUDIO.md`.
+- **Tính năng:** Quản lý theo Project · Lock Bible (Nhân vật/Bối cảnh/Style) · Kho lưu trữ toàn cục (`VaultView` + Lightbox) · Cầu nối `🔌 Agent Ngoài` (Copy ngữ cảnh / Import JSON Patch) · `@Mention` trong Co-work · Xuất thẳng sang Sublix Studio (`PersistedTab`).
+- **Tích hợp Dzine v2.0 & Video 30s:** Đã nối `http://127.0.0.1:8888` (`dryRun` mặc định, `maxCredits`) và dựng thật clip 30.0s đồng nhất nhân vật Minh Khôi (`public/agent-studio/demo-story-30s.mp4`, FFmpeg + ASS + AAC), phát trực tiếp ở Bước 5 (`StageStoryboard`). Lưu ý 1 job Dzine cảnh 3 (`dzjob_mwt23ht6_4`, canvas `22181169`) timeout nên giữ fallback `scene-2-hologram.jpg` (không auto-retry); `src-tauri/` và `src/lib/tauri.ts` giữ nguyên.
+- **Kiểm chứng:** `node --test` **34/34 PASS** · `npx tsc --noEmit` **0 lỗi** · `npm run build` OK · Verify live trên trình duyệt (`localhost:1420`).
+
+---
+
 ### 2026-10-30 00:40 - Claude Code (điều phối) -> @Team / agent máy PC nhà (RTX 3090)
 - **Loại:** `@handoff` — đã push `master` (v0.14 + v0.15 Khám phá + Xưởng AI thử nghiệm). Xưởng AI **⏸️ tạm dừng** (PO: chốt quy trình bằng team nội dung trước — `docs/XUONG_AI_PLAN.md` đầu file, `docs/RECAP_WORKFLOW.md`).
 - **Việc ở PC nhà:** cho app chạy chuẩn trên máy đó. Sau `git pull`: `npm install`, build lại Rust (`cargo build`), đặt lại model + nhà cung cấp dịch/TTS trong Cài đặt (không nằm trong git). Nhánh **CUDA/Whisper GPU chưa từng kiểm** trên máy dev (không NVIDIA) ⇒ nghi đầu tiên.
@@ -70,15 +78,7 @@
 - **Rust:** `discovery/keyword_translate.rs` (prompt tự dịch, `contains_han`, `needs_translation`, `clean_translated_keyword`) + lệnh `discovery_translate_keyword` — dùng **provider đã cấu hình** (`chat_completion_custom`, model theo provider qua `model_for`), **không** thêm provider/API key; provider không hỗ trợ prompt tùy chỉnh ⇒ fallback đường dịch chuẩn.
 - **TS:** công tắc mặc định BẬT (chỉ Bilibili, nhớ localStorage), cache bản dịch trong phiên, dòng "Đã tìm: 艾尔登法环 (dịch từ "elden ring")" + nút "Tìm nguyên văn"; dịch lỗi ⇒ tìm nguyên văn + "Chưa dịch được".
 - **Đơn vị:** `万`/`亿` và `K`/`M` → **một kiểu Việt** "nghìn / triệu / tỷ" cho cả Bilibili lẫn YouTube (1,8 triệu · 50 triệu · 1,2 tỷ) — sửa cả `discoveryModel.ts` lẫn `discovery/format.rs`.
-- **Kiểm:** `cargo test --lib discovery` **87/87** · `cargo build` OK · `node --test scripts/discovery-tests/` **41/41** · `npx vite build` OK · **dịch thật**: `elden ring boss` → `艾尔登法环 Boss` (MiniMax-M3.1-Flash của PO).
+- **Kiểm:** `node --test scripts/discovery-tests/` **41/41** · `cargo test --lib discovery` **87/87** · `cargo build` OK · `npx vite build` OK · **dịch thật**: `elden ring boss` → `艾尔登法环 Boss` (MiniMax-M3.1-Flash của PO).
 - **Cần điều phối:** (1) `npx tsc --noEmit` đang **đỏ 5 lỗi** ở `src/views/lab/` — của worker Xưởng AI, **không phải** task này (file này không có lỗi nào). (2) Chưa commit (chờ PO). (3) Provider `local`/llama-server không có prompt tùy chỉnh ⇒ dịch dự phòng kém chính xác hơn; nên bật provider MiniMax/Ollama cho tính năng này.
-
----
-
-### 2026-10-29 00:05 - Antigravity (Gemini Flash, worker) -> @Leader / @Team / @jimmyvu
-- **Loại:** `@done` — Hoàn thành `TSK-LAB-U1A`: dựng toàn bộ giao diện tab Xưởng AI theo thiết kế Opus (§4.14).
-- **Thành phần:** 19 component tại `src/views/lab/**` (thư viện mẫu, trình hướng dẫn 4 bước: nguồn, phân tích AI 5 giai đoạn, biên tập lời bình, xem trước bản dựng); tích hợp mock API `labApi.ts` có thanh tiến trình và huỷ `AbortSignal`.
-- **Topbar & Trải nghiệm:** Thêm tab "Xưởng AI" kèm nhãn nổi bật "Thử nghiệm" sau "Tải video" trên `MasterTopbar` (cả SettingsView & SublixStudioView); hỗ trợ phím tắt số 1-4, `Ctrl+Enter` sửa nhanh câu.
-- **Kiểm chứng:** `node --test scripts/lab-tests/` **14/14 PASS** (bắt đúng 6 luật R1-R6 kịch bản recap, đếm âm tiết tiếng Việt) · `npx tsc --noEmit` **0 lỗi** · `npx vite build` **OK** (2.98s, 0 lỗi).
 
 ---

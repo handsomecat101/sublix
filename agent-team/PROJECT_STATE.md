@@ -78,6 +78,7 @@
 
 | ID | Task | Agent | Ngày xong | Kết quả / Version (1 câu ngắn) |
 |----|------|-------|-----------|--------------------------------|
+| `TSK-LAB-AGENT-STUDIO` | Xây dựng Xưởng Phim AI Agent (OpenMontage × Dzine v2.0 × Kho Lock × Agent Ngoài) + 2 video mẫu 30s | Antigravity Swarm | 2026-11-23 | ✅ `src/views/lab/agentStudio/**` + `docs/XUONG_AI_AGENT_STUDIO.md` + `demo-story-30s.mp4` (Sci-Fi) & `rua-va-tho-30s.mp4` (Pixar/Anime, 100% Dzine); 34/34 test PASS · tsc/vite OK |
 | `TSK-LAB-R3` | Nghiên cứu quy trình recap cốt truyện game nhiều vai AI | Opus | 2026-10-30 | ✅ `docs/RECAP_WORKFLOW.md` — 6 bước, 2 điểm duyệt, chi phí 10 giờ, 11 việc R3-x |
 | `TSK-LAB-C4` | Viết lời bình + dựng nháp (TTS thật → khớp cảnh → dự án Studio) | mcode + OpenCode | 2026-10-29 | ✅ `166e6d5` — dựng thật 36 s → video 11,6 s |
 | `TSK-LAB-U1D` | Mở trong Studio nạp SẴN lời bình + sửa 3 lỗi nhỏ của U1C | Antigravity | 2026-10-29 | ✅ mapDubbingProjectToPersistedTab nạp sẵn segments/speakers vào Studio; buffer sự kiện lab; bắt lỗi runId/draftPath; 25/25 test lab PASS; 84/84 studio-tabs PASS; tsc/vite build OK |
