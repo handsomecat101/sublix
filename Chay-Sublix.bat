@@ -22,6 +22,9 @@ if exist "%PROJECT_DIR%\" set "PROJECT_DIR=%PROJECT_DIR:~0,-1%"
 
 rem 1) Tat Sublix dang chay (neu co) de tranh khoa file
 taskkill /F /IM sublix.exe /T >nul 2>&1
+rem 1b) Don tien trinh mo coi cua lan chay truoc: Vite giu cong 1420/1421 (strictPort
+rem     => "Port 1420 is already in use", app khong mo duoc) va WebView2 giu cong CDP 9223.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-NetTCPConnection -LocalPort 1420,1421,9223 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue } | Where-Object { $_.ProcessName -in 'node','msedgewebview2' } | Stop-Process -Force -ErrorAction SilentlyContinue" >nul 2>&1
 
 rem 2) Vao thu muc du an
 if not exist "%PROJECT_DIR%\package.json" (

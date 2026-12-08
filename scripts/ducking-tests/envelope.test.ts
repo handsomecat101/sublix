@@ -13,6 +13,14 @@ import {
   DEFAULT_DUCKING,
   type DuckingParams,
 } from "../../src/lib/audio/duckingEnvelope.ts";
+import {
+  DUCKING_LEVEL_PRESETS,
+  DUCK_LEVEL_MAX,
+  DUCK_LEVEL_MIN,
+  DUCK_LEVEL_STEP,
+  duckLevelPercent,
+  isDuckLevelPresetActive,
+} from "../../src/lib/audio/duckingLevelPresets.ts";
 
 const T_TOL = 0.001;
 const G_TOL = 0.001;
@@ -92,6 +100,37 @@ test("duckingParamsFromConfig: thiếu → mặc định, ngoài miền → mặ
   );
   const p = duckingParamsFromConfig({ ducking_level: 0.1, ducking_bridge_sec: 4, ducking_attack_sec: 0.5, ducking_release_sec: 2 });
   assert.deepEqual(p, { duckLevel: 0.1, bridgeGapSec: 4, attackSec: 0.5, releaseSec: 2, minVoiceSec: 0.15 });
+});
+
+test("duckingParamsFromConfig chấp nhận mức 0 (tắt hẳn) — không rơi về mặc định 20 %", () => {
+  assert.equal(duckingParamsFromConfig({ ducking_level: 0 }).duckLevel, 0);
+});
+
+test("mức hạ 0 %: sàn −60 dB (0.001), không NaN/Infinity — cùng đường với Rust (vector 11)", () => {
+  const pts = buildDuckingEnvelope([[2, 3]], 10, { ...DEFAULT_DUCKING, duckLevel: 0 });
+  assert.deepEqual(pts.map((p) => p.t), [0, 1.7, 2, 3, 4]);
+  for (const p of pts) assert.ok(Number.isFinite(p.gain) && p.gain > 0, `gain=${p.gain}`);
+  assert.ok(Math.abs(gainAt(pts, 2.5) - 0.001) < 1e-9);
+  assert.ok(Math.abs(gainAt(pts, 3) - 0.001) < 1e-9);
+  // Release 1 s: giữa 3 s và 4 s nội suy dB −60 → 0 ⇒ −30 dB tại 3,5 s.
+  assert.ok(Math.abs(gainAt(pts, 3.5) - 10 ** -1.5) < 1e-9);
+});
+
+test("preset hạ nhanh: đúng 4 nấc, miền thanh trượt nhận 0, tô sáng đúng nấc", () => {
+  assert.deepEqual(
+    DUCKING_LEVEL_PRESETS.map((p) => [p.label, p.value]),
+    [["Nhẹ", 0.35], ["Vừa", 0.2], ["Mạnh", 0.08], ["Gần như tắt", 0.02]],
+  );
+  assert.deepEqual(DUCKING_LEVEL_PRESETS.map((p) => duckLevelPercent(p.value)), [35, 20, 8, 2]);
+  assert.equal(DUCK_LEVEL_MIN, 0);
+  assert.equal(DUCK_LEVEL_MAX, 1);
+  assert.equal(DUCK_LEVEL_STEP, 0.01);
+  const medium = DUCKING_LEVEL_PRESETS.find((p) => p.id === "medium");
+  assert.ok(medium);
+  assert.equal(isDuckLevelPresetActive(0.2, medium), true);
+  assert.equal(isDuckLevelPresetActive(0.3, medium), false);
+  assert.equal(duckLevelPercent(0), 0);
+  assert.equal(duckLevelPercent(Number.NaN), 0);
 });
 
 test("tham số xấu: NaN/âm/duration 0 không văng lỗi, trả [(0,1)]", () => {

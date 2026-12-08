@@ -1,0 +1,156 @@
+/* TSK-SHORTS-07 — danh sách clip & footer. */
+.shorts-clip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shorts-clip-row {
+  display: grid;
+  grid-template-columns: 18px 26px 1fr 40px;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-card);
+  cursor: pointer;
+}
+
+.shorts-clip-row:hover {
+  border-color: var(--ac-br);
+}
+
+.shorts-clip-row.selected {
+  border-color: var(--ac-br);
+  background: var(--ac-soft);
+}
+
+.shorts-clip-row input {
+  accent-color: var(--ac);
+}
+
+.shorts-clip-index {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ac-txt);
+}
+
+.shorts-clip-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.shorts-clip-main strong {
+  font-size: 13px;
+  color: var(--t1);
+}
+
+.shorts-clip-duration {
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.shorts-clip-reasons {
+  font-size: 11px;
+  color: var(--t4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shorts-score {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ok-txt);
+  text-align: right;
+  font-family: monospace;
+}
+
+.shorts-note {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--t3);
+}
+
+.shorts-note code {
+  font-size: 10.5px;
+  color: var(--t2);
+  word-break: break-all;
+}
+
+.shorts-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.08);
+  color: var(--dang-txt);
+  font-size: 12px;
+}
+
+.shorts-panel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.shorts-progress-panel {
+  align-items: center;
+  text-align: center;
+  padding: 46px 28px;
+}
+
+.shorts-progress-icon {
+  font-size: 30px;
+  color: var(--ac);
+}
+
+.shorts-progress-panel .shorts-panel-footer {
+  width: 100%;
+}
+
+.shorts-progress-bar {
+  width: 100%;
+  height: 9px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.shorts-progress-fill {
+  height: 100%;
+  background: var(--grad-ac);
+  transition: width 0.25s ease;
+}
+
+.shorts-progress-meta {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--t3);
+}
+
+.shorts-progress-meta strong {
+  color: var(--ac-txt);
+  font-family: monospace;
+}
+
+.shorts-danger {
+  color: var(--dang-txt);
+  border-color: rgba(239, 68, 68, 0.3);
+}

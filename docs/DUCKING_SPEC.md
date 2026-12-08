@@ -14,7 +14,7 @@
 
 | Tên | Mặc định | Ý nghĩa | Ở đâu |
 |---|---|---|---|
-| `duck_level` | **0.20** (≈ −14 dB) | Âm lượng nền khi có thoại (0–1, tuyến tính) | UI: thanh "Mức hạ" |
+| `duck_level` | **0.20** (≈ −14 dB) | Âm lượng nền khi có thoại (0–1, tuyến tính); **0 = tắt hẳn** (sàn −60 dB = 0.001 trong thuật toán) | UI: thanh "Mức hạ" (0–100 %, bước 1 %) + 4 nấc nhanh **Nhẹ 35 % · Vừa 20 % · Mạnh 8 % · Gần như tắt 2 %** — có ở bước "Lồng tiếng" VÀ hộp thoại **Xuất video** khi chọn "Trộn 1 đường tiếng" |
 | `bridge_gap_sec` | **2.0** | Hai câu cách nhau **< giá trị này** → coi là 1 khối, nền giữ thấp suốt | UI: "Nối khoảng nghỉ dưới … giây" (0.5–10; kéo tối đa ≈ hạ cả video) |
 | `attack_sec` | 0.30 | Thời gian hạ nền, **kết thúc đúng lúc câu đầu bắt đầu** (bắt đầu hạ trước câu) | config, không có UI |
 | `release_sec` | 1.00 | Thời gian trả nền lên, **bắt đầu khi câu cuối khối kết thúc** | config, không có UI |
@@ -67,6 +67,7 @@ Lưu: config `ducking_level`, `ducking_bridge_sec`, `ducking_attack_sec`, `ducki
 8. Câu chồng nhau / chưa sắp xếp / đoạn < min_voice_sec.
 9. `bridge_gap_sec = 10` trên hội thoại dày → gần như hạ cả video.
 10. `duck_level = 1.0` → không hạ gì (mọi gain = 1).
+11. `duck_level = 0` → tắt hẳn: sàn **−60 dB** (0.001), không NaN/Infinity; bản TS và Rust phải ra cùng điểm gãy.
 
 ## 6. Nhật ký điều chỉnh
 | Ngày | Ai | Thay đổi | Lý do |
@@ -80,3 +81,4 @@ Lưu: config `ducking_level`, `ducking_bridge_sec`, `ducking_attack_sec`, `ducki
 | 2026-10-25 | Worker, giai đoạn 2 | **Truyền tham số:** backend tự đọc `AppConfig` lúc xuất (`ducking_export::params_from_config`), KHÔNG thêm field vào lệnh xuất/`DubbingProject`. `ducking_level` là `Option<f32>`: `None` (config cũ) → lấy `bgm_volume` của dự án (migration §4.2; view cũ `DubbingStudioView` vẫn dùng thanh trượt của nó), nếu có → ưu tiên config. Studio gửi `bgm_volume = ducking_level đang dùng` thay cho `0.8` cứng (0.8 sẽ gần như không hạ). Giá trị ngoài miền hợp lệ → mặc định §2 | Ít đụng nhất; cùng một nguồn tham số cho xem thử (TS) và xuất (Rust) |
 | 2026-10-25 | Worker, giai đoạn 2 | **Studio xem thử:** độ dài mỗi câu = `start + computeVoiceBlockDur` (audioDuration thật nếu có, không thì ước lượng như khối timeline); tắt tiếng lồng (`isVoiceMuted`) → gain 1; `muted` hoặc volume ≤ 0,001 → không đụng. Phân biệt `volumechange` do rAF ghi với do người dùng kéo bằng so với giá trị rAF ghi gần nhất (ngưỡng 0,0015). Kéo thanh trượt: xem thử đổi ngay, config lưu sau 400 ms yên | Giữ hành vi cũ "không ghi đè volume người dùng"; tránh đọc lại config cũ ghi đè giá trị đang kéo (`pendingDuckPatchRef`) |
 | 2026-10-25 | Worker, giai đoạn 2 | **Đo thật (xuất video 45 s, nền tone cố định, 3 câu VieNeu):** khe < 2 s giữa 2 câu còn **−14,0 dB** (= 20 %), đoạn không thoại 16–26 s về **0,0 dB**. Test: `cargo test --lib ducking_real_export -- --ignored --nocapture` | Bằng chứng xuất video khớp đường âm lượng §3 |
+| 2026-11-07 | OpenCode (worker, `TSK-DUCK-UX`) | §2: `duck_level` nhận **0** (sàn −60 dB) + 4 nấc nhanh (**Nhẹ 35 % · Vừa 20 % · Mạnh 8 % · Gần như tắt 2 %**); thanh "Mức hạ" 0–100 % bước 1 %. Tách `DuckingControls` dùng chung: bước "Lồng tiếng" + hộp thoại **Xuất video** (hiện khi chế độ = `mixed`, chung `duckParams`). Trước khi xuất, ghi ngay config đang chờ (`flushDuckConfig`) để xuất không dùng mức cũ trong 400 ms debounce. Thêm vector 11 (level 0) chạy chung TS/Rust | PO: hạ 5–20 % không đủ đè giọng gốc; đã lồng tiếng xong không thấy chỗ chỉnh; chế độ `multitrack`/`original` không hạ Track 1 nên UI phải nói rõ |

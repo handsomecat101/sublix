@@ -12,6 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   sublix,
   type VideoInfo,
+  type CaptureCandidate,
   type DownloadRequest,
   type ReupOptions,
   type DownloadProgressPayload,
@@ -19,6 +20,7 @@ import {
   type PlaylistEntry,
   type ParsedUrls,
 } from "../lib/tauri";
+import { CapturePanel } from "./CapturePanel";
 import { CustomSelect, type SelectOption } from "./CustomSelect";
 import { DownloaderBatchPicker, type BatchState } from "./DownloaderBatchPicker";
 import { ContextMenu, type ContextMenuItem } from "../components/ui/ContextMenu";
@@ -64,6 +66,11 @@ interface DownloadItem {
   platform: string;
   format: string;
   browserCookies?: string | null;
+  /** BUG-H33: cookies.txt của người dùng, hoặc cookie tạm của cửa sổ bắt video. */
+  cookiesFile?: string | null;
+  /** TSK-DL-CAPTURE: trang gốc + tiêu đề của link bắt được. */
+  referer?: string | null;
+  titleHint?: string | null;
   extractSubtitles: boolean;
   status: "queued" | "downloading" | "paused" | "completed" | "error" | "cancelled";
   percent: number;
@@ -117,6 +124,7 @@ const formatLabel = (format: string) => FORMAT_SHORT[format] ?? format;
 // TSK-FEAT-DL-BATCH-AUDIO: tải hàng loạt — số tiến trình yt-dlp chạy song song
 // (các mục còn lại nằm ở trạng thái "queued") và trần số mục 1 lần xếp hàng.
 const MAX_PARALLEL_DOWNLOADS = 3;
+const COOKIES_FILE_KEY = "sublix.downloader.cookiesFile";
 const MAX_BATCH_ITEMS = 200;
 
 const BROWSER_COOKIE_OPTIONS: SelectOption[] = [
@@ -287,6 +295,16 @@ export default function DownloaderView({
   const [url, setUrl] = useState<string>("");
   const [format, setFormat] = useState<string>("max");
   const [browserCookie, setBrowserCookie] = useState<string>("none");
+  // BUG-H33: cookies.txt là đường đăng nhập duy nhất dùng được với yt-dlp trên Windows mới.
+  const [cookiesFile, setCookiesFile] = useState<string>(() => {
+    try {
+      return localStorage.getItem(COOKIES_FILE_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  // TSK-DL-CAPTURE: số lần mở trang; null = chưa mở bảng bắt video.
+  const [captureSession, setCaptureSession] = useState<number | null>(null);
   // v0.9.4: default OFF — the owner only needs the video; subtitle fetching
   // is optional and YouTube can rate-limit it (429).
   const [extractSubtitles, setExtractSubtitles] = useState<boolean>(false);
@@ -431,7 +449,7 @@ export default function DownloaderView({
       for (const it of missing.slice(0, 12)) {
         hydrateTriedRef.current.add(it.id);
         try {
-          const info = await sublix.downloaderGetInfo(it.url);
+          const info = await sublix.downloaderGetInfo(it.url, it.cookiesFile);
           setItems((prev) =>
             prev.map((x) =>
               x.id === it.id
@@ -674,6 +692,7 @@ export default function DownloaderView({
           const exp = await sublix.downloaderExpandPlaylist(
             link,
             browserCookie !== "none" ? browserCookie : null,
+            cookiesFile || null,
           );
           exp.entries.forEach(push);
           if (exp.truncated) {
@@ -699,6 +718,63 @@ export default function DownloaderView({
     }
   };
 
+  const pickCookiesFile = async () => {
+    const path = await sublix.downloaderPickCookiesFile();
+    if (!path) return;
+    setCookiesFile(path);
+    try {
+      localStorage.setItem(COOKIES_FILE_KEY, path);
+    } catch {
+      /* localStorage bị chặn: vẫn dùng được trong phiên này. */
+    }
+  };
+
+  const clearCookiesFile = () => {
+    setCookiesFile("");
+    try {
+      localStorage.removeItem(COOKIES_FILE_KEY);
+    } catch {
+      /* localStorage bị chặn: không ảnh hưởng. */
+    }
+  };
+
+  // TSK-DL-CAPTURE: mở trang trong cửa sổ riêng để nghe link video.
+  const handleOpenCapture = async () => {
+    const pageUrl = url.trim().split(/\s+/)[0] ?? "";
+    setInspectError(null);
+    try {
+      await sublix.captureOpen(pageUrl);
+      setCaptureSession((n) => (n ?? 0) + 1);
+    } catch (e) {
+      setInspectError(formatError(e, "Không mở được cửa sổ bắt video"));
+    }
+  };
+
+  const handleCloseCapture = async () => {
+    setCaptureSession(null);
+    try {
+      await sublix.captureClose();
+    } catch (e) {
+      setInspectError(formatError(e, "Không đóng được cửa sổ bắt video"));
+    }
+  };
+
+  // Link bắt được đi vào đúng hàng đợi có sẵn, kèm cookie của phiên vừa xem.
+  const handleDownloadCaptured = async (candidate: CaptureCandidate) => {
+    let sessionCookies: string | null = null;
+    try {
+      sessionCookies = await sublix.captureExportCookies(candidate.url, candidate.page_url);
+    } catch (e) {
+      console.warn("capture cookies failed:", e);
+    }
+    const title = candidate.page_title || candidate.url;
+    queueEntries([{ url: candidate.url, title, duration: null }], null, false, {
+      cookiesFile: sessionCookies ?? (cookiesFile || null),
+      referer: candidate.page_url || null,
+      titleHint: candidate.page_title || null,
+    });
+  };
+
   // TSK-FEAT-DL-PLATFORMS-REUP: gom tùy chọn reup hiện tại thành payload.
   const buildReupOptions = (): ReupOptions => ({
     write_info: reupInfo,
@@ -714,6 +790,7 @@ export default function DownloaderView({
     entries: PlaylistEntry[],
     extraNote?: string | null,
     openInStudio = false,
+    extras?: { cookiesFile?: string | null; referer?: string | null; titleHint?: string | null },
   ) => {
     // BUG-053: không xếp 1 URL 2 lần khi nó đang chạy / đang chờ.
     const busy = new Set(
@@ -741,6 +818,9 @@ export default function DownloaderView({
         platform: detectPlatform(entry.url),
         format,
         browserCookies: browserCookie !== "none" ? browserCookie : null,
+        cookiesFile: extras?.cookiesFile ?? (cookiesFile || null),
+        referer: extras?.referer ?? null,
+        titleHint: extras?.titleHint ?? null,
         extractSubtitles,
         status: "queued",
         percent: 0,
@@ -857,7 +937,7 @@ export default function DownloaderView({
     setInspectError(null);
     setThumbFailed(false);
     try {
-      const info = await sublix.downloaderGetInfo(targetUrl);
+      const info = await sublix.downloaderGetInfo(targetUrl, cookiesFile || null);
       setVideoInfo(info);
       setMetaByUrl((prev) => ({
         ...prev,
@@ -972,6 +1052,7 @@ export default function DownloaderView({
         platform: currentPlatform,
         format,
         browserCookies: browserCookie !== "none" ? browserCookie : null,
+        cookiesFile: cookiesFile || null,
         extractSubtitles,
         status: "downloading",
         percent: 0,
@@ -992,6 +1073,7 @@ export default function DownloaderView({
         url: targetUrl,
         format,
         browser_cookies: browserCookie !== "none" ? browserCookie : undefined,
+        cookies_file: cookiesFile || undefined,
         extract_subtitles: extractSubtitles,
         subtitle_langs: ["vi", "en", "ja", "zh"],
         reup: buildReupOptions(),
@@ -1038,9 +1120,12 @@ export default function DownloaderView({
       url: item.url,
       format: item.format,
       browser_cookies: item.browserCookies || undefined,
+      cookies_file: item.cookiesFile || undefined,
       extract_subtitles: item.extractSubtitles,
       subtitle_langs: ["vi", "en", "ja", "zh"],
       reup: item.reup ?? undefined,
+      referer: item.referer ?? undefined,
+      title_hint: item.titleHint ?? undefined,
     };
 
     setItems((prev) =>
@@ -1583,6 +1668,21 @@ export default function DownloaderView({
                       </span>
                     </div>
 
+                    <div className="dl-adv-row">
+                      <label className="option-label">File cookies.txt</label>
+                      <button type="button" className="dl-opt" onClick={() => void pickCookiesFile()}>
+                        {cookiesFile ? "Đổi file" : "Chọn file"}
+                      </button>
+                      {cookiesFile && (
+                        <button type="button" className="dl-opt" onClick={clearCookiesFile}>
+                          Bỏ
+                        </button>
+                      )}
+                      <span className="option-hint">
+                        {cookiesFile || "Dùng cho trang cần đăng nhập bằng tài khoản của bạn"}
+                      </span>
+                    </div>
+
                     <div className="dl-adv-sep" />
 
                     <div className="reup-checkbox-row">
@@ -1636,12 +1736,36 @@ export default function DownloaderView({
               )}
             </span>
 
+            <button
+              type="button"
+              className="dl-opt"
+              disabled={!url.trim()}
+              title="Mở trang trong cửa sổ riêng, phát video rồi chọn link để tải"
+              onClick={() => void handleOpenCapture()}
+            >
+              🌐 Bắt video từ trang
+            </button>
+
             <span className="dl-opts-hint">
               Dán link là tự đọc thông tin · Shift+Enter xuống dòng · Enter tải
             </span>
           </div>
 
           {inspectError && <div className="dl-alert-error">⚠️ {inspectError}</div>}
+
+          {videoInfo?.is_live && (
+            <div className="dl-alert-error">
+              ⚠️ Đây là luồng trực tiếp: tải sẽ chạy đến khi bạn bấm dừng.
+            </div>
+          )}
+
+          {captureSession !== null && (
+            <CapturePanel
+              session={captureSession}
+              onDownload={handleDownloadCaptured}
+              onClose={() => void handleCloseCapture()}
+            />
+          )}
 
           {expanding && (
             <div className="downloader-sub-note">⏳ Đang đọc danh sách playlist bằng yt-dlp…</div>

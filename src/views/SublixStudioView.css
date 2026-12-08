@@ -3870,6 +3870,26 @@
   line-height: 1.45;
 }
 
+/* [TSK-DUCK-UX] Khối chỉnh "Mức hạ" ngay trong hộp thoại xuất (dùng chung DuckingControls). */
+.studio-export-ducking {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-inset);
+  border: 1px solid var(--line-soft);
+}
+
+.studio-export-ducking-note {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--t3);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed var(--line-soft);
+}
+
 .studio-export-dialog-footer {
   display: flex;
   align-items: center;

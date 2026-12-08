@@ -1,0 +1,108 @@
+/* Smart Ducking — thanh trượt dùng chung (bước Lồng tiếng + hộp thoại Xuất video).
+   Class riêng `duck-ctl-*` để component không phụ thuộc CSS của panel quy trình. */
+
+.duck-ctl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.duck-ctl-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.duck-ctl-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--t3);
+}
+
+.duck-ctl-hint {
+  font-size: 10.5px;
+  color: var(--t4);
+  text-align: right;
+}
+
+.duck-ctl--export .duck-ctl-title {
+  font-size: 12px;
+  color: var(--t2);
+}
+
+.duck-ctl-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.duck-ctl-preset {
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--bg-inset);
+  border: 1px solid var(--line-soft);
+  color: var(--t2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.duck-ctl-preset:hover {
+  border-color: rgba(232, 163, 61, 0.45);
+  color: var(--t1);
+}
+
+.duck-ctl-preset.active {
+  border-color: var(--step-dub, var(--ac));
+  background: rgba(232, 163, 61, 0.12);
+  color: var(--t1);
+  font-weight: 600;
+}
+
+.duck-ctl-preset:focus-visible,
+.duck-ctl-range:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+
+.duck-ctl-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 56px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--t2);
+}
+
+.duck-ctl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duck-ctl-range {
+  width: 100%;
+  accent-color: var(--step-dub, var(--ac));
+}
+
+.duck-ctl-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.duck-ctl-note {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--t4);
+}
+
+.duck-ctl--export .duck-ctl-note {
+  color: var(--t3);
+}

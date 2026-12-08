@@ -21,6 +21,7 @@ pub mod lab;
 pub mod model_download;
 pub mod overlay;
 pub mod proc_kill;
+pub mod shorts;
 pub mod stt;
 pub mod subtitles;
 pub mod translate;
@@ -127,6 +128,7 @@ async fn translate_batch(
     project_path: Option<String>,
 ) -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(move || {
+        dubbing::clear_stale_cancel();
         let mut cfg = config::AppConfig::load(&app);
         // Bảng glossary đã duyệt (file dự án → fallback config toàn cục).
         // Đường dịch cũ nhận glossary dạng `Vec<String>` → gộp quy tắc đã duyệt vào đó.
@@ -179,6 +181,7 @@ async fn translate_script_contextual(
 ) -> Result<Vec<translate::contextual::ContextualLine>, String> {
     let emit_app = app.clone();
     tokio::task::spawn_blocking(move || {
+        dubbing::clear_stale_cancel();
         let mut cfg = config::AppConfig::load(&app);
         // Bảng glossary đã duyệt (file dự án → fallback config toàn cục).
         let g = translate::glossary_store::resolve(project_path.as_deref(), &cfg);
@@ -383,6 +386,8 @@ pub fn run() {
             lab::draft_commands::lab_build_draft,
             lab::draft_commands::lab_cancel_draft,
             lab::draft_commands::lab_load_draft_project,
+            shorts::commands::shorts_build,
+            shorts::commands::shorts_cancel,
             capture_test,
             transcribe_test,
             translate_test,
@@ -436,6 +441,7 @@ pub fn run() {
             dubbing_available_subs,
             dubbing_analyze,
             dubbing_preview_tts,
+            dubbing_preview_tts_batch,
             dubbing_export,
             dubbing_cancel,
             dubbing_open_output_folder,
@@ -454,6 +460,11 @@ pub fn run() {
             tts_engine_install_deps,
             tts_engine_diagnose,
             downloader_get_info,
+            downloader_pick_cookies_file,
+            capture_open,
+            capture_close,
+            capture_candidates,
+            capture_export_cookies,
             downloader_start,
             downloader_pause,
             downloader_cancel,
@@ -465,6 +476,9 @@ pub fn run() {
             open_thanh_pham_folder,
             downloader_file_meta,
             transcode_for_preview,
+            cancel_transcode_for_preview,
+            transcode_for_preview_progress,
+            probe_media_info,
             cleanup_preview_for_input,
             cleanup_all_previews,
             extract_media_preview,
@@ -474,6 +488,7 @@ pub fn run() {
             downloader_expand_playlist
         ])
         .setup(|app| {
+            downloader::capture::purge_temp_cookies(app.handle());
             let cfg = config::AppConfig::load(app.handle());
             if let Some(overlay) = app.get_webview_window("overlay") {
                 // Position at bottom-center of primary monitor
@@ -1342,9 +1357,13 @@ async fn stt_write_srt(
 }
 
 // ---- TSK-FEAT-TTS-3ENGINES: trạng thái engine TTS, key cloud (lưu file riêng, không trả key), cài deps, chẩn đoán CUDA ----
+// TSK-TTS-FAST phần B: `engines_status` hỏi onnxruntime có CUDA không (spawn Python ~1 s
+// lần đầu) ⇒ chạy nền, không chặn vòng lặp event của WebView.
 #[tauri::command]
-fn tts_engines_status() -> serde_json::Value {
-    dubbing::tts_status::engines_status()
+async fn tts_engines_status() -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(dubbing::tts_status::engines_status)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1812,6 +1831,26 @@ async fn dubbing_preview_tts(
     .map_err(|e| format!("{e:#}"))
 }
 
+/// TSK-TTS-FAST phần A: tổng hợp giọng lồng tiếng theo LÔ.
+///
+/// Gom câu theo engine (Kokoro/VieNeu/ZeroTTS) ⇒ sidecar Python nạp model 1 lần cho
+/// cả lô thay vì 1 tiến trình/câu. Edge-TTS/cloud giữ nguyên đường từng câu.
+/// Câu lỗi không làm hỏng cả lô (mỗi câu có `ok` + `error` riêng).
+///
+/// Input : `{ items: [{ text, voice }, ...] }`
+/// Output: `{ results: [{ index, ok, audio, error }, ...] }` — đúng thứ tự `items`.
+#[tauri::command]
+async fn dubbing_preview_tts_batch(
+    items: Vec<dubbing::tts_batch::TtsBatchItem>,
+) -> Result<dubbing::tts_batch::TtsBatchResponse, String> {
+    tokio::task::spawn_blocking(move || {
+        dubbing::tts_batch::synthesize_batch(dubbing::tts_batch::TtsBatchRequest { items })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn dubbing_export(
     app: tauri::AppHandle,
@@ -1941,9 +1980,10 @@ fn voice_samples_prepare_cancel() {
 async fn downloader_get_info(
     app: tauri::AppHandle,
     url: String,
+    cookies_file: Option<String>,
 ) -> Result<downloader::VideoInfo, String> {
     tokio::task::spawn_blocking(move || {
-        downloader::fetch_video_info(&app, &url)
+        downloader::fetch_video_info(&app, &url, cookies_file.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2083,9 +2123,59 @@ async fn downloader_expand_playlist(
     app: tauri::AppHandle,
     url: String,
     browser_cookies: Option<String>,
+    cookies_file: Option<String>,
 ) -> Result<downloader::batch::PlaylistExpansion, String> {
     tokio::task::spawn_blocking(move || {
-        downloader::batch::expand_playlist(&app, &url, browser_cookies.as_deref())
+        downloader::batch::expand_playlist(
+            &app,
+            &url,
+            browser_cookies.as_deref(),
+            cookies_file.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// BUG-H33: chọn file cookies.txt (đăng nhập của chính người dùng) cho yt-dlp.
+#[tauri::command]
+async fn downloader_pick_cookies_file() -> Option<String> {
+    tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("cookies.txt", &["txt"])
+            .pick_file()
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// TSK-DL-CAPTURE: mở trang trong cửa sổ bắt video (async để không kẹt luồng UI).
+#[tauri::command]
+async fn capture_open(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    downloader::capture::open(&app, &url).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn capture_close(app: tauri::AppHandle) -> Result<(), String> {
+    downloader::capture::close(&app).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn capture_candidates() -> Vec<downloader::capture_rules::Candidate> {
+    downloader::capture::candidates()
+}
+
+#[tauri::command]
+async fn capture_export_cookies(
+    app: tauri::AppHandle,
+    media_url: String,
+    page_url: String,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        downloader::capture::export_cookies(&app, &media_url, &page_url)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2099,87 +2189,97 @@ async fn downloader_expand_playlist(
 /// nanosecond timestamp — NOT a cache, NOT overwritten. Frontend MUST call
 /// `cleanup_preview_for_input` (R5-03) when user changes the input file or
 /// unmounts the Studio tab, otherwise preview files accumulate in %TEMP%.
+/// TSK-PERF-DROP: payload thông tin media cho frontend.
+#[derive(serde::Serialize)]
+struct MediaInfoPayload {
+    duration_s: f64,
+    width: u32,
+    height: u32,
+    video_codec: String,
+    audio_codec: String,
+    /// true khi codec + container đều phát được trên WebView2 ⇒ KHÔNG cần
+    /// transcode (tiết kiệm 6–13 phút GPU cho file AV1/VP9 trong mp4/webm).
+    webview2_compatible: bool,
+}
+
+/// TSK-PERF-DROP: payload tiến độ job transcode preview.
+#[derive(serde::Serialize)]
+struct TranscodeProgressPayload {
+    /// "running" | "done" | "cancelled" | "error"
+    state: String,
+    percent: f32,
+    input_path: String,
+    output_path: Option<String>,
+}
+
+/// TSK-PERF-DROP: probe codec / kích thước / duration bằng ffprobe (rẻ, 1 lần)
+/// + cờ `webview2_compatible` để frontend biết có cần transcode hay không.
 #[tauri::command]
-fn transcode_for_preview(input_path: String) -> Result<String, String> {
-    use std::process::Command;
-    use std::time::{SystemTime, UNIX_EPOCH};
+async fn probe_media_info(input_path: String) -> Result<MediaInfoPayload, String> {
+    tokio::task::spawn_blocking(move || {
+        let path = std::path::Path::new(&input_path);
+        let info = dubbing::preview::probe_media_info(path)
+            .ok_or_else(|| format!("ffprobe không đọc được file: {input_path}"))?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        Ok(MediaInfoPayload {
+            duration_s: info.duration_s,
+            width: info.width,
+            height: info.height,
+            video_codec: info.video_codec.clone(),
+            audio_codec: info.audio_codec.clone(),
+            webview2_compatible: dubbing::preview::is_webview2_compatible(&info.video_codec, ext),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
-    let ffmpeg = crate::dubbing::find_ffmpeg();
+/// TSK-PERF-DROP: transcode 1 video sang bản xem trước H.264/AAC cho WebView2.
+///
+/// TRƯỚC: `fn` **sync** ⇒ Tauri chạy trên **main thread** ⇒ UI đứng hình ~25
+/// phút (libx264 CPU, độ phân giải gốc, toàn bộ file) + tên file có nonce ⇒
+/// không cache + không huỷ được.
+///
+/// NAY: **async** + `spawn_blocking` ⇒ không bao giờ chặn main thread; job chạy
+/// nền trong `dubbing::preview`: GPU NVENC trước (đo 5,7–13,1× realtime, CPU ~0 %),
+/// scale 720p, có phương án dự phòng, CÓ CACHE theo (path, size, mtime) và
+/// huỷ được. Lệnh này chờ job xong rồi trả đường dẫn file output ⇒ tương thích
+/// với frontend cũ (await rồi gán `src`).
+#[tauri::command]
+async fn transcode_for_preview(input_path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        dubbing::preview::start_transcode(&input_path)?;
+        dubbing::preview::wait_for_transcode(std::time::Duration::from_secs(3600))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
-    // Filename: {stem}_{size}_{mtime}_{nonce}.mp4 — nonce makes each call unique,
-    // so identical input produces different files (no cache, no overwrite).
-    let src = std::path::Path::new(&input_path);
-    if !src.exists() {
-        return Err(format!("Input file not found: {input_path}"));
-    }
-    let meta = std::fs::metadata(src).map_err(|e| format!("stat failed: {e:#}"))?;
-    let size = meta.len();
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("preview")
-        .chars()
-        .take(32)
-        .collect::<String>();
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let out_dir = std::env::temp_dir().join("sublix_preview");
-    std::fs::create_dir_all(&out_dir).map_err(|e| format!("create temp dir: {e:#}"))?;
-    let out_path = out_dir.join(format!("{stem}_{size}_{mtime}_{nonce}.mp4"));
+/// TSK-PERF-DROP: huỷ job transcode preview đang chạy.
+/// PID registry RIÊNG cho preview ⇒ KHÔNG giết job dubbing đang chạy.
+#[tauri::command]
+fn cancel_transcode_for_preview() -> Result<bool, String> {
+    Ok(dubbing::preview::cancel_transcode())
+}
 
-    // H.264 baseline (level 3.0) + AAC LC + faststart → maximum WebView2 compatibility
-    let mut cmd = Command::new(&ffmpeg);
-    cmd.arg("-y")
-        .arg("-i")
-        .arg(src)
-        .arg("-c:v")
-        .arg("libx264")
-        .arg("-profile:v")
-        .arg("baseline")
-        .arg("-level")
-        .arg("3.0")
-        .arg("-preset")
-        .arg("ultrafast")
-        .arg("-pix_fmt")
-        .arg("yuv420p")
-        .arg("-c:a")
-        .arg("aac")
-        .arg("-b:a")
-        .arg("128k")
-        .arg("-movflags")
-        .arg("+faststart")
-        .arg(&out_path);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let status = cmd
-        .status()
-        .map_err(|e| format!("ffmpeg spawn failed: {e:#}"))?;
-    if !status.success() {
-        return Err(format!("ffmpeg exit {:?}", status.code()));
-    }
-    out_path
-        .to_str()
-        .map(|s| s.to_string())
-        .ok_or_else(|| "non-utf8 path".to_string())
+/// TSK-PERF-DROP: tiến độ job transcode preview (để frontend hiện % hoặc báo lỗi).
+#[tauri::command]
+fn transcode_for_preview_progress() -> Result<Option<TranscodeProgressPayload>, String> {
+    Ok(dubbing::preview::transcode_progress().map(|p| {
+        TranscodeProgressPayload {
+            state: p.state,
+            percent: p.percent,
+            input_path: p.input_path,
+            output_path: p.output_path,
+        }
+    }))
 }
 
 /// ROUND-5 R5-03: Xoá tất cả preview file của 1 input trong `%TEMP%\sublix_preview\`.
-/// Match theo pattern `{stem}_{size}_{mtime}_*.mp4` để không nhầm với file preview
-/// của video khác cùng folder. Trả về số file đã xoá (0 nếu không có gì).
+/// Match theo pattern `{stem}_{size}_{mtime}_*.mp4` (bản cache CŨ, có nonce) và
+/// `{stem}_{size}_{mtime}.mp4` (bản cache MỚI của TSK-PERF-DROP) để không nhầm
+/// với file preview của video khác cùng folder. Trả về số file đã xoá (0 nếu
+/// không có gì).
 #[tauri::command]
 fn cleanup_preview_for_input(input_path: String) -> Result<usize, String> {
     use std::time::UNIX_EPOCH;
@@ -2201,19 +2301,26 @@ fn cleanup_preview_for_input(input_path: String) -> Result<usize, String> {
     // preview files cũ trong folder). Trước đây return Ok(0) sớm → orphan tích luỹ.
     // Build prefix: nếu input còn → cụ thể size+mtime; nếu input mất → chỉ theo stem
     // (match mọi size/mtime cũ).
-    let specific_prefix: Option<String> = match std::fs::metadata(src) {
-        Ok(m) => {
-            let size = m.len();
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Some(format!("{stem}_{size}_{mtime}_"))
-        }
-        Err(_) => None, // input đã xoá → match chỉ theo stem
-    };
+    // TSK-PERF-DROP: file cache MỚI có tên `{stem}_{size}_{mtime}.mp4` (KHÔNG
+    // nonce ⇒ cache hit khi thả lại file cũ), file cache CŨ có tên
+    // `{stem}_{size}_{mtime}_{nonce}.mp4` ⇒ hỗ trợ CẢ HAI pattern.
+    let (specific_prefix, exact_name): (Option<String>, Option<String>) =
+        match std::fs::metadata(src) {
+            Ok(m) => {
+                let size = m.len();
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                (
+                    Some(format!("{stem}_{size}_{mtime}_")),
+                    Some(format!("{stem}_{size}_{mtime}.mp4")),
+                )
+            }
+            Err(_) => (None, None), // input đã xoá → match chỉ theo stem
+        };
     let stem_prefix = format!("{stem}_");
 
     let mut removed = 0usize;
@@ -2224,9 +2331,12 @@ fn cleanup_preview_for_input(input_path: String) -> Result<usize, String> {
             if !name.ends_with(".mp4") {
                 continue;
             }
-            let matches = match &specific_prefix {
-                Some(prefix) => name.starts_with(prefix.as_str()),
-                None => name.starts_with(&stem_prefix),
+            let matches = match (&specific_prefix, &exact_name) {
+                (Some(prefix), Some(exact)) => {
+                    name.starts_with(prefix.as_str()) || name == exact.as_str()
+                }
+                (Some(prefix), None) => name.starts_with(prefix.as_str()),
+                (None, _) => name.starts_with(&stem_prefix),
             };
             if matches && std::fs::remove_file(&p).is_ok() {
                 removed += 1;

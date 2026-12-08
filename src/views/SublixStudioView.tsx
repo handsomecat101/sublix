@@ -11,6 +11,7 @@ import {
   type DubbingProgress,
   type DubbingProject,
   type AppConfig,
+  type MediaInfoPayload,
   type ModelDownloadProgressState,
   type TtsEngineInfo,
   type VoicePreset,
@@ -40,6 +41,8 @@ import { mergeConfig } from "./settings/configMerge";
 import { version as APP_VERSION_PKG } from "../../package.json";
 // R2-3: panel quy trình 5 bước (tách riêng để file này không phình thêm).
 import StudioPipelinePanel from "./studio/StudioPipelinePanel";
+// [TSK-DUCK-UX] 2 thanh trượt + nấc hạ nhanh dùng chung với bước "Lồng tiếng".
+import DuckingControls from "./studio/DuckingControls";
 import MasterTopbar from "./MasterTopbar";
 // TSK-STUDIO-MODEL-PICKER: gọi 2 lệnh backend `translate_options_get/set`.
 // Dùng wrapper CỤC BỘ trong src/views/studio/ (không sửa src/lib/tauri.ts — file đó
@@ -157,6 +160,12 @@ import { isForeignRun } from "../lib/studio/runRouting";
 import { saveSessionTab, type PersistedTab } from "../lib/studio/sessionStore";
 // [TSK-TABS-3.5] Chặn kết quả của video cũ ghi đè video mới (logic thuần, test được).
 import { projectDisplayName, staleProjectNotice } from "../lib/studio/resultGuard";
+// [TSK-TTS-FAST] Chia lô 20–30 câu = 1 lệnh IPC cho TTS (logic thuần, test được).
+import {
+  chunkForBatch,
+  mergeBatchResults,
+  VOICE_BATCH_SIZE,
+} from "../lib/studio/voiceBatch";
 // [TSK-V014-WIRE-STUDIO] Kiểu phụ đề (Bình thường / Nhảy chữ) + làm mờ phụ đề cứng.
 import { SubStyleCard } from "./studio/v014/SubStyleCard";
 import { HardsubCard } from "./studio/v014/HardsubCard";
@@ -932,6 +941,11 @@ export default function SublixStudioView({
   const [mediaDuration, setMediaDuration] = useState<number>(
     cachedProject?.mediaDuration || 0
   );
+  // Ref nhịp của mediaDuration (đọc trong callback/timer, không cần state).
+  // [TSK-PERF-DROP] Khai báo SỚM (trước các effect nạp media) để effect trích
+  // preview dùng được — giá trị vẫn được đồng bộ mỗi lần render.
+  const mediaDurationRef = useRef<number>(mediaDuration);
+  mediaDurationRef.current = mediaDuration;
 
   // Undo history stacks: General, Subtitles, Translations, Audio/Speakers
   // [TSK-TIMELINE-REDO-RIPPLE] 3 lớp hoàn tác dùng module `history.ts` (past + future) → có REDO.
@@ -1246,11 +1260,26 @@ export default function SublixStudioView({
   // ROUND-4 R4-01: path to ffmpeg-transcoded preview (H.264/AAC baseline).
   // null = original file. Set when WebView2 fails to decode the original codec.
   const [transcodedPath, setTranscodedPath] = useState<string | null>(null);
+  // [TSK-PERF-DROP] Trạng thái tạo bản xem nhanh (chạy NỀN — không chặn UI).
+  // null = không có lượt transcode nào đang chạy.
+  const [transcodeStatus, setTranscodeStatus] = useState<{ percent: number; state: string } | null>(null);
+  // [TSK-PERF-DROP] Chống chạy 2 ffmpeg CÙNG LÚC: 1 path = 1 lượt transcode.
+  // Timer `videoWidth === 0` và `onError` cùng gọi `ensurePreviewTranscode` ⇒ ref
+  // này chặn lượt thứ 2.
+  const transcodeStateRef = useRef<{
+    path: string;
+    status: "running" | "done" | "failed" | "cancelled" | "skipped";
+  } | null>(null);
+  // [TSK-PERF-DROP] Người dùng bấm "Huỷ" (hoặc đổi video) ⇒ dừng lượt đang chạy.
+  const transcodeCancelRef = useRef<boolean>(false);
+  // [TSK-PERF-DROP] Cache ffprobe theo path — probe chỉ 1 lần / file, dùng lại
+  // cho cả timer lẫn `onError`.
+  const mediaInfoCacheRef = useRef<Map<string, MediaInfoPayload>>(new Map());
   // R5-01: refs for async timeout check (avoid stale closure).
   const filePathRef = useRef<string | null>(null);
-  const transcodedPathRef = useRef<string | null>(null);
   filePathRef.current = filePath;
-  transcodedPathRef.current = transcodedPath;
+  // [TSK-PERF-DROP] `transcodedPathRef` đã bỏ: trạng thái transcode giờ do
+  // `transcodeStateRef` quản lý (theo path) ⇒ 1 nguồn sự thật duy nhất.
   const [isDraggingPlayhead, setIsDraggingPlayhead] = useState<boolean>(false);
   const scrubbingCleanupRef = useRef<(() => void) | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
@@ -1412,6 +1441,157 @@ export default function SublixStudioView({
     return false;
   };
 
+  /**
+   * [TSK-PERF-DROP] Probe ffprobe 1 LẦN / path (cache trong ref).
+   *
+   * `probe_media_info` là lệnh rẻ (< 200 ms) nhưng vẫn chỉ gọi 1 lần cho mỗi
+   * file ⇒ dùng lại được cho cả timer `readyState` lẫn `onError`.
+   */
+  const probeMediaInfoCached = async (path: string): Promise<MediaInfoPayload | null> => {
+    const cached = mediaInfoCacheRef.current.get(path);
+    if (cached) return cached;
+    try {
+      const info = await sublix.probeMediaInfo(path);
+      mediaInfoCacheRef.current.set(path, info);
+      return info;
+    } catch (err) {
+      // Backend chưa có lệnh / file lỗi ⇒ coi như "không rõ" ⇒ vẫn cho phép
+      // transcode (hành vi cũ) thay vì chặn người dùng.
+      console.warn("probeMediaInfo failed:", err);
+      return null;
+    }
+  };
+
+  /**
+   * [TSK-PERF-DROP] NGUỒN KÍCH HOẠT TRANSCODE DUY NHẤT.
+   *
+   * - Chống trùng bằng `transcodeStateRef` ⇒ timer `videoWidth === 0` và
+   *   `onError` **không bao giờ** chạy 2 ffmpeg cùng lúc trên cùng 1 file.
+   * - Hỏi `probeMediaInfo` trước: `webview2_compatible === true` ⇒ **KHÔNG**
+   *   transcode (file AV1/VP9/H.264 trong mp4/mov/webm ⇒ Chromium phát được;
+   *   transcode là phí ~9 phút GPU vô ích).
+   * - Chạy NỀN (`void`) ⇒ UI không đứng hình; poll progress ~800 ms để hiện %.
+   *
+   * @returns "running" | "done" | "skipped" | "failed" | "cancelled"
+   */
+  const ensurePreviewTranscode = async (
+    path: string,
+    reason: string
+  ): Promise<"running" | "done" | "skipped" | "failed" | "cancelled"> => {
+    if (!path) return "skipped";
+    const prev = transcodeStateRef.current;
+    if (prev && prev.path === path) {
+      // File này đã có lượt transcode (đang chạy / xong / lỗi) ⇒ không chạy lần 2.
+      return prev.status;
+    }
+    transcodeStateRef.current = { path, status: "running" };
+    transcodeCancelRef.current = false;
+
+    // R7-02: lưu currentTime + isPlaying TRƯỚC khi swap src để resume sau transcode.
+    const cur = videoRef.current;
+    const resumeTime = cur?.currentTime ?? 0;
+    const wasPlaying = cur ? !cur.paused : false;
+
+    // Probe codec thật (ffprobe, < 200 ms) — cache 1 lần / file.
+    const info = await probeMediaInfoCached(path);
+    if (!guardProject(path)) {
+      transcodeStateRef.current = { path, status: "failed" };
+      return "failed";
+    }
+    if (info && info.webview2_compatible) {
+      console.warn(
+        `[TSK-PERF-DROP] BỎ QUA transcode (${reason}): WebView2 hỗ trợ ` +
+          `${info.video_codec}/${info.audio_codec}.`
+      );
+      transcodeStateRef.current = { path, status: "skipped" };
+      showToast("⚠ Video chưa hiện hình — nhưng codec đã được WebView2 hỗ trợ, giữ nguyên file gốc.");
+      return "skipped";
+    }
+
+    setTranscodeStatus({ percent: 0, state: "starting" });
+    showToast("⏳ Đang tạo bản xem nhanh…");
+
+    // Poll tiến trình (mỗi ~800 ms) — cập nhật % cho overlay, không chặn UI.
+    let pollStop = false;
+    const poll = (async () => {
+      while (!pollStop && !transcodeCancelRef.current) {
+        await new Promise<void>((r) => window.setTimeout(r, 800));
+        if (pollStop || transcodeCancelRef.current) return;
+        try {
+          const p = await sublix.transcodeForPreviewProgress();
+          if (!p) continue;
+          if (p.input_path && p.input_path !== path) continue;
+          setTranscodeStatus({ percent: p.percent ?? 0, state: p.state ?? "running" });
+          if (p.state === "done" || p.state === "error" || p.state === "cancelled") return;
+        } catch {
+          /* lệnh progress lỗi (backend chưa sẵn sàng) ⇒ bỏ qua, vẫn chờ invoke chính */
+        }
+      }
+    })();
+    void poll;
+
+    try {
+      const previewPath = await sublix.transcodeForPreview(path);
+      if (transcodeCancelRef.current) {
+        transcodeStateRef.current = { path, status: "cancelled" };
+        showToast("⏹ Đã huỷ tạo bản xem nhanh.");
+        return "cancelled";
+      }
+      if (!previewPath || !guardProject(path)) {
+        transcodeStateRef.current = { path, status: "failed" };
+        return "failed";
+      }
+      transcodeStateRef.current = { path, status: "done" };
+      setTranscodedPath(previewPath);
+      // R7-02: sau khi <video> src đổi sang preview, React sẽ remount. Đợi frame
+      // tiếp theo rồi gọi play() + seek về currentTime cũ nếu có thể.
+      window.setTimeout(() => {
+        const v2 = videoRef.current;
+        if (!v2) return;
+        if (resumeTime > 0 && Number.isFinite(resumeTime)) {
+          try {
+            v2.currentTime = Math.max(0, Math.min(resumeTime, (v2.duration || resumeTime) - 0.1));
+          } catch {
+            /* bỏ qua: một số codec chưa sẵn sàng seek */
+          }
+        }
+        if (wasPlaying) {
+          v2.play().catch((e) => console.warn("R7-02: play() failed:", e));
+        }
+      }, 250);
+      showToast("✅ Đã tạo bản xem nhanh");
+      return "done";
+    } catch (err) {
+      if (transcodeCancelRef.current) {
+        // Người dùng bấm "Huỷ" ⇒ ffmpeg bị kill ⇒ coi như huỷ (không phải lỗi).
+        transcodeStateRef.current = { path, status: "cancelled" };
+        showToast("⏹ Đã huỷ tạo bản xem nhanh.");
+        return "cancelled";
+      }
+      const errMsg = (err as Error)?.message ?? String(err);
+      console.error("transcode_for_preview failed:", err);
+      transcodeStateRef.current = { path, status: "failed" };
+      showToast(`❌ Không tạo được bản xem nhanh: ${errMsg}`);
+      return "failed";
+    } finally {
+      pollStop = true;
+      setTranscodeStatus(null);
+    }
+  };
+
+  /** [TSK-PERF-DROP] Nút "Huỷ" trên overlay tạo bản xem nhanh. */
+  const handleCancelTranscode = async () => {
+    transcodeCancelRef.current = true;
+    try {
+      await sublix.cancelTranscodeForPreview();
+      showToast("⏹ Đã huỷ tạo bản xem nhanh.");
+    } catch (err) {
+      console.warn("cancel_transcode_for_preview failed:", err);
+      showToast("⚠ Không huỷ được (tiến trình đã kết thúc).");
+    }
+    setTranscodeStatus(null);
+  };
+
   // [TSK-V014-WIRE-STUDIO] State v0.14 của tab (kiểu phụ đề, phụ đề cứng, dò, huỷ, tải model).
   const [videoNatural, setVideoNatural] = useState<{ w: number; h: number } | null>(null);
   const v14 = useV014State({
@@ -1562,6 +1742,12 @@ export default function SublixStudioView({
         clearTimeout(loadedMetadataTimerRef.current);
         loadedMetadataTimerRef.current = null;
       }
+      // [TSK-PERF-DROP] Đóng tab ⇒ huỷ lượt tạo bản xem nhanh đang chạy
+      // (ffmpeg nền) để không để trôi CPU/GPU sau khi user đã đi.
+      if (transcodeStateRef.current?.status === "running") {
+        transcodeCancelRef.current = true;
+        void sublix.cancelTranscodeForPreview().catch(() => {});
+      }
     };
   }, [initialFilePath]);
 
@@ -1572,6 +1758,14 @@ export default function SublixStudioView({
   useEffect(() => {
     const prev = prevFilePathRef.current;
     if (prev && prev !== filePath) {
+      // [TSK-PERF-DROP] Đổi file ⇒ huỷ lượt tạo bản xem nhanh đang chạy
+      // (ffmpeg của file cũ không còn ý nghĩa) + xoá trạng thái.
+      if (transcodeStateRef.current?.status === "running") {
+        transcodeCancelRef.current = true;
+        void sublix.cancelTranscodeForPreview().catch(() => {});
+      }
+      transcodeStateRef.current = null;
+      setTranscodeStatus(null);
       // Đổi file hoặc clear → dọn preview cũ (nếu có)
       void sublix.cleanupPreviewForInput(prev).catch((e) => {
         console.warn("cleanupPreviewForInput failed:", e);
@@ -1595,10 +1789,16 @@ export default function SublixStudioView({
   }, [isActive]);
 
   // Tự động trích xuất sóng âm audio peaks và thumbnails khi nạp video vào timeline
+  // [TSK-PERF-DROP] 2 ref:
+  //  - `previewExtractedPathRef` = đã trích XONG cho path này (có dữ liệu) ⇒ không gọi lại;
+  //  - `previewExtractingPathRef` = đang trích ⇒ chặn gọi trùng (2 ffmpeg cùng lúc).
   const previewExtractedPathRef = useRef<string | null>(null);
+  const previewExtractingPathRef = useRef<string | null>(null);
+  const previewRunIdRef = useRef<number>(0);
   useEffect(() => {
     if (!filePath || filePath.trim() === "") {
       previewExtractedPathRef.current = null;
+      previewExtractingPathRef.current = null;
       setAudioPeaks([]);
       setFilmstripThumbs([]);
       return;
@@ -1607,18 +1807,30 @@ export default function SublixStudioView({
     // (ffmpeg) cho tới khi được chọn lần đầu.
     if (!isActive) return;
 
-    if (previewExtractedPathRef.current === filePath && (filmstripThumbs.length > 0 || mediaDuration <= 0)) {
-      return;
+    // Đổi file ⇒ dữ liệu của file cũ không dùng được nữa.
+    if (previewExtractedPathRef.current && previewExtractedPathRef.current !== filePath) {
+      previewExtractedPathRef.current = null;
     }
 
+    // [TSK-PERF-DROP] Trích xuất preview **1 LẦN cho mỗi file**:
+    //  - bỏ `mediaDuration` khỏi deps (trước đây `onLoadedMetadata` set duration
+    //    ⇒ effect chạy lần 2 ⇒ giải mã audio 2 lần, mỗi lần ~15 s);
+    //  - KHÔNG truyền `durationSec` (backend tự probe) ⇒ lần 1 đã có cả filmstrip;
+    //  - ref chặn gọi lại khi chuyển tab qua lại.
+    if (previewExtractedPathRef.current === filePath) return;
+    // Đang trích ⇒ không gọi trùng.
+    if (previewExtractingPathRef.current === filePath) return;
+
     let isCancelled = false;
+    const runId = ++previewRunIdRef.current;
+    const startedPath = filePath;
+    previewExtractingPathRef.current = startedPath;
     setIsPreviewExtracting(true);
 
     const runExtract = async () => {
       try {
         // [TSK-TABS-3.5] Chụp video TRƯỚC await → sau await mà đã đổi video thì bỏ.
-        const startedPath = filePath;
-        const res = await sublix.extractMediaPreview(filePath, mediaDuration > 0 ? mediaDuration : undefined);
+        const res = await sublix.extractMediaPreview(startedPath);
         if (!isCancelled && guardProject(startedPath)) {
           if (res.peaks && res.peaks.length > 0) {
             setAudioPeaks(res.peaks);
@@ -1626,12 +1838,16 @@ export default function SublixStudioView({
           if (res.filmstrip_thumbs && res.filmstrip_thumbs.length > 0) {
             setFilmstripThumbs(res.filmstrip_thumbs);
           }
-          previewExtractedPathRef.current = filePath;
+          previewExtractedPathRef.current = startedPath;
         }
       } catch (err) {
         console.warn("extractMediaPreview failed:", err);
       } finally {
-        if (!isCancelled) {
+        // Cho phép thử lại ở lần kích hoạt tab sau (nếu lượt này bị huỷ).
+        if (previewExtractingPathRef.current === startedPath) {
+          previewExtractingPathRef.current = null;
+        }
+        if (runId === previewRunIdRef.current) {
           setIsPreviewExtracting(false);
         }
       }
@@ -1639,10 +1855,23 @@ export default function SublixStudioView({
 
     runExtract();
 
+    // [TSK-PERF-DROP] Probe ffprobe 1 lần / file (cache trong ref) — dùng lại cho
+    // cả timer `readyState` lẫn `onError`; lấy duration sớm để timeline có
+    // ngay độ dài kể cả khi video không phát được (codec không hỗ trợ).
+    void (async () => {
+      const info = await probeMediaInfoCached(startedPath);
+      if (!info) return;
+      if (filePathRef.current !== startedPath) return;
+      if (info.duration_s > 0 && mediaDurationRef.current <= 0) {
+        setMediaDuration(info.duration_s);
+        mediaDurationRef.current = info.duration_s;
+      }
+    })();
+
     return () => {
       isCancelled = true;
     };
-  }, [filePath, mediaDuration, isActive]);
+  }, [filePath, isActive]);
 
   // M1: Native Tauri Drag & Drop for Windows WebView2
   useEffect(() => {
@@ -1768,58 +1997,36 @@ export default function SublixStudioView({
       if (videoRef.current.playbackRate !== effRate) {
         videoRef.current.playbackRate = effRate;
       }
-      // Kiểm tra nếu WebView2 không decode được kích thước sau 1.2s -> kích hoạt transcode fallback.
+      // [TSK-PERF-DROP] Chờ video THẬT SỰ sẵn sàng trong tối đa ~10 s.
+      //
+      // Timer cũ bắn transcode sau 1.2 s ⇒ với file lớn (AV1/VP9, khung đầu chưa
+      // giải mã xong) `videoWidth` vẫn = 0 ⇒ **kích hoạt transcode OAN** (mất
+      // ~9 phút GPU vô ích). Nay: poll `readyState >= 2 && videoWidth > 0` mỗi
+      // ~300 ms; chỉ khi hết 10 s mà vẫn KHÔNG có frame nào mới hỏi backend
+      // `probeMediaInfo` xem codec có phát được trong WebView2 không.
       if (loadedMetadataTimerRef.current !== null) {
         clearTimeout(loadedMetadataTimerRef.current);
       }
-      loadedMetadataTimerRef.current = window.setTimeout(() => {
+      const watchPath = filePathRef.current;
+      const readyDeadline = Date.now() + 10000;
+      const watchForReady = () => {
         const cur = videoRef.current;
-        // Chỉ kích hoạt transcode fallback nếu video THẬT SỰ không giải mã được kích thước (videoWidth === 0).
-        // Tuyệt đối không kích hoạt khi video chỉ đang tạm dừng (videoWidth > 0).
-        if (
-          cur &&
-          cur.videoWidth === 0 &&
-          !transcodedPathRef.current &&
-          filePathRef.current
-        ) {
-          const reason = "videoWidth = 0 (không decode được kích thước)";
-          console.warn(`R6-01: ${reason} — kích hoạt transcode fallback.`);
-          showToast("⏳ Video không hiển thị hình — đang chuyển sang dạng xem được");
-          // R7-02: lưu currentTime + isPlaying TRƯỚC khi swap src để resume sau transcode
-          const resumeTime = cur.currentTime;
-          const wasPlaying = !cur.paused;
-          void (async () => {
-            try {
-              // [TSK-TABS-3.5] Chụp video TRƯỚC await → bỏ kết quả nếu đã đổi video.
-              const startedPath = filePathRef.current;
-              const previewPath = await sublix.transcodeForPreview(startedPath!);
-              if (previewPath && guardProject(startedPath)) {
-                setTranscodedPath(previewPath);
-                // R7-02: sau khi <video> src đổi sang preview, React sẽ remount. Đợi frame tiếp theo
-                // rồi gọi play() + seek về currentTime cũ nếu có thể.
-                setTimeout(() => {
-                  const v2 = videoRef.current;
-                  if (!v2) return;
-                  if (resumeTime > 0 && Number.isFinite(resumeTime)) {
-                    try {
-                      v2.currentTime = Math.max(0, Math.min(resumeTime, (v2.duration || resumeTime) - 0.1));
-                    } catch (e) {
-                      // ignore
-                    }
-                  }
-                  if (wasPlaying) {
-                    v2.play().catch((e) => console.warn("R7-02: play() failed:", e));
-                  }
-                }, 250);
-                showToast("✅ Đã chuyển sang dạng xem được");
-              }
-            } catch (err) {
-              console.error("R6-01 transcode fallback failed:", err);
-              showToast(`❌ Không thể chuyển dạng: ${(err as Error)?.message ?? err}`);
-            }
-          })();
+        // Đã đổi video ⇒ dừng theo dõi.
+        if (filePathRef.current !== watchPath) return;
+        // Video đã có frame ⇒ KHÔNG cần bản xem nhanh.
+        if (cur && cur.readyState >= 2 && cur.videoWidth > 0) return;
+        if (Date.now() >= readyDeadline) {
+          if (cur && cur.readyState < 2 && cur.videoWidth === 0 && watchPath) {
+            console.warn(
+              "[TSK-PERF-DROP] Video không có frame sau 10s — kiểm tra codec để tạo bản xem nhanh."
+            );
+            void ensurePreviewTranscode(watchPath, "không có frame sau 10s");
+          }
+          return;
         }
-      }, 1200);
+        loadedMetadataTimerRef.current = window.setTimeout(watchForReady, 300);
+      };
+      loadedMetadataTimerRef.current = window.setTimeout(watchForReady, 300);
     }
   };
 
@@ -1865,6 +2072,35 @@ export default function SublixStudioView({
   const voicePreviewTokenRef = useRef<number>(0);
   const pendingDuckPatchRef = useRef<Record<string, number>>({});
   const duckSaveTimerRef = useRef<number | null>(null);
+
+  /** Ghi các field ducking đang chờ xuống config (một lượt; debounce + trước khi xuất đều dùng). */
+  const persistDuckPatch = async (patch: Record<string, number>) => {
+    try {
+      const latest = (await sublix.getConfig()) as unknown as Record<string, unknown>;
+      await sublix.saveConfig(mergeConfig({ latest, patch }) as unknown as AppConfig);
+    } catch (err) {
+      showToast(`⚠️ Không lưu được tham số hạ tiếng nền: ${String(err)}`);
+    } finally {
+      // Chỉ xoá các field vừa lưu — nếu người dùng kéo tiếp trong lúc lưu thì giữ lại để lượt sau lưu.
+      const rest = { ...pendingDuckPatchRef.current };
+      for (const [k, v] of Object.entries(patch)) if (rest[k] === v) delete rest[k];
+      pendingDuckPatchRef.current = rest;
+    }
+  };
+
+  /**
+   * Xuất video đọc config Ở BACKEND lúc xuất (DUCKING_SPEC §6) — nếu người dùng kéo thanh rồi bấm
+   * xuất trong 400 ms debounce, lần xuất sẽ dùng mức CŨ. Ghi ngay các field đang chờ trước khi xuất.
+   */
+  const flushDuckConfig = async () => {
+    if (duckSaveTimerRef.current !== null) {
+      window.clearTimeout(duckSaveTimerRef.current);
+      duckSaveTimerRef.current = null;
+    }
+    const patch = { ...pendingDuckPatchRef.current };
+    if (Object.keys(patch).length === 0) return;
+    await persistDuckPatch(patch);
+  };
   // Mức volume NGƯỜI DÙNG chọn (chưa nhân gain ducking) và giá trị rAF ghi gần nhất — để phân biệt
   // sự kiện volumechange do ta ghi với do người dùng kéo thanh âm lượng.
   const userVolumeRef = useRef<number>(1);
@@ -2186,8 +2422,8 @@ export default function SublixStudioView({
   isPlayingRef.current = isPlaying;
   const currentTimeRef = useRef<number>(currentTime);
   currentTimeRef.current = currentTime;
-  const mediaDurationRef = useRef<number>(mediaDuration);
-  mediaDurationRef.current = mediaDuration;
+  // [TSK-PERF-DROP] `mediaDurationRef` đã khai báo sớm (cùng khối state
+  // `mediaDuration`) để các effect nạp media dùng được — không khai báo lại ở đây.
 
   // Real Undo Stack Handlers (General + Layer-specific)
   const undoStackRef = useRef<SubtitleItem[][]>(undoStack);
@@ -5236,72 +5472,121 @@ export default function SublixStudioView({
       let skippedCount = 0;
       let ttsFailedCount = 0;
 
-      for (let i = 0; i < total; i++) {
-        // Đã bị Dừng (job huỷ lúc đang chạy) ⇒ thôi tạo tiếp, nhả slot sớm.
-        if (runId && abortedRunsRef.current.has(runId)) break;
-        const seg = targetSegs[i];
-        // Câu dịch lỗi → KHÔNG tạo lồng tiếng (tránh đọc nhãn lỗi hoặc đọc nhầm
-        // text gốc cho một câu chưa có bản dịch).
+      // [TSK-TTS-FAST] Chia câu thành LÔ 20–30 câu ⇒ 1 lệnh IPC / lô (backend nạp
+      // model ONNX 1 lần cho cả lô, thay vì mở tiến trình Python cho TỪNG câu).
+      // Câu dịch lỗi vẫn bị bỏ qua (không đọc nhãn lỗi ra loa) và được đếm skippedCount.
+      const ttsTargets: Array<{ seg: SubtitleItem; index: number }> = [];
+      targetSegs.forEach((seg, segIndex) => {
         if (seg.translateFailed) {
           console.warn(`Bỏ qua TTS cho câu ${seg.id} (dịch lỗi)`);
           skippedCount++;
-          continue;
+          return;
         }
-        const pct = Math.round(((i + 1) / total) * 95);
-        setTimelineProgress(pct);
-        setAnalyzeProgress(pct);
-        const lMsg = `Tổng hợp giọng câu ${i + 1}/${total}...`;
-        setTimelineProcessMessage(lMsg);
-        setAnalyzeMessage(lMsg);
+        ttsTargets.push({ seg, index: segIndex });
+      });
 
-        notifyTaskUpdate({
-          status: "running",
-          stage: lMsg,
-          detail: `${i + 1}/${total} câu thoại`,
-          percent: pct,
-        });
+      const batches = chunkForBatch(ttsTargets, VOICE_BATCH_SIZE);
 
-        // speakersRef (không phải `speakers`): khi chạy nối tiếp sau bóc tách, closure cũ còn giữ roster TRƯỚC khi phân vai
-        const spk = speakersRef.current.find((s) => s.id === seg.speakerId);
-        const voice = spk?.voice || defaultVoiceForEngine(selectedTtsEngine, "male");
-        // R32: LƯU clip tiếng lồng thật + đo độ dài thật (trước đây vứt kết quả, chỉ giơ cờ hasAudio)
-        let clipDataUri: string | undefined;
+      for (const batch of batches) {
+        // Đã bị Dừng (job huỷ lúc đang chạy) ⇒ thôi tạo tiếp, nhả slot sớm.
+        // Kiểm TRƯỚC mỗi lô để nút "Dừng" có hiệu lực giữa các lô (không phải đợi hết lô).
+        if (runId && abortedRunsRef.current.has(runId)) break;
+
+        const items = batch.map(({ seg }) => ({
+          text: seg.translated,
+          // speakersRef (không phải `speakers`): khi chạy nối tiếp sau bóc tách, closure cũ còn giữ roster TRƯỚC khi phân vai
+          voice:
+            speakersRef.current.find((s) => s.id === seg.speakerId)?.voice ||
+            defaultVoiceForEngine(selectedTtsEngine, "male"),
+        }));
+
+        const firstIdx = batch[0].index;
+        const lastIdx = batch[batch.length - 1].index;
+        const batchMsg = `Tổng hợp giọng câu ${firstIdx + 1}-${lastIdx + 1}/${total}...`;
+        // Nhảy thanh tiến độ tới đầu lô (để UI không "đứng" suốt lệnh IPC của lô),
+        // rồi trong vòng lô sẽ tinh chỉnh tiến độ theo TỪNG câu.
+        const batchPct = Math.round(((firstIdx + 1) / total) * 95);
+        setTimelineProgress(batchPct);
+        setAnalyzeProgress(batchPct);
+        setTimelineProcessMessage(batchMsg);
+        setAnalyzeMessage(batchMsg);
+
+        let batchResults: Array<{
+          index: number;
+          ok: boolean;
+          audio: string | null;
+          error: string | null;
+        }> = [];
         try {
-          clipDataUri = await sublix.dubbingPreviewTts(seg.translated, voice);
-        } catch (ttsErr) {
+          const resp = await sublix.dubbingPreviewTtsBatch(items);
+          batchResults = Array.isArray(resp?.results) ? resp.results : [];
+        } catch (batchErr) {
           // Không nuốt im lặng: ghi log + đếm để báo ở toast cuối
-          console.warn(`TTS câu #${seg.id} thất bại:`, ttsErr);
+          console.warn(`TTS lô câu ${firstIdx + 1}-${lastIdx + 1} thất bại:`, batchErr);
         }
-        if (!clipDataUri) {
-          // Lỗi TTS: GIỮ NGUYÊN tiếng cũ của câu (không xóa mất khi "tạo lại" vùng)
-          ttsFailedCount++;
-          continue;
+
+        // Ghép kết quả theo `index` (KHÔNG tin thứ tự mảng trả về).
+        if (batchResults.length !== batch.length) {
+          console.warn(
+            `TTS lô câu ${firstIdx + 1}-${lastIdx + 1}: backend trả ${batchResults.length}/${batch.length} kết quả`,
+          );
         }
-        okCount++;
-        let clipDur: number | undefined;
-        if (clipDataUri) {
-          clipDur = await new Promise<number | undefined>((resolve) => {
-            const probe = new Audio();
-            const done = (v?: number) => resolve(v);
-            probe.preload = "metadata";
-            probe.onloadedmetadata = () =>
-              done(Number.isFinite(probe.duration) ? probe.duration : undefined);
-            probe.onerror = () => done(undefined);
-            setTimeout(() => done(undefined), 4000);
-            probe.src = clipDataUri!;
+        const merged = mergeBatchResults(batchResults, batch.length);
+
+        for (let k = 0; k < batch.length; k++) {
+          // Bị Dừng giữa lô ⇒ ngừng áp kết quả (phần đã áp giữ lại, vòng ngoài thoát ở
+          // check lô kế tiếp nên không báo "hoàn tất").
+          if (runId && abortedRunsRef.current.has(runId)) break;
+          const { seg, index } = batch[k];
+          const res = merged[k];
+          // R32: LƯU clip tiếng lồng thật + đo độ dài thật (trước đây vứt kết quả, chỉ giơ cờ hasAudio)
+          const pct = Math.round(((index + 1) / total) * 95);
+          setTimelineProgress(pct);
+          setAnalyzeProgress(pct);
+          const lMsg = `Tổng hợp giọng câu ${index + 1}/${total}...`;
+          setTimelineProcessMessage(lMsg);
+          setAnalyzeMessage(lMsg);
+
+          notifyTaskUpdate({
+            status: "running",
+            stage: lMsg,
+            detail: `${index + 1}/${total} câu thoại`,
+            percent: pct,
           });
+
+          const clipDataUri = res.ok ? res.audio : null;
+          if (!clipDataUri) {
+            // Lỗi TTS: GIỮ NGUYÊN tiếng cũ của câu (không xóa mất khi "tạo lại" vùng)
+            if (res.error) console.warn(`TTS câu #${seg.id} thất bại: ${res.error}`);
+            ttsFailedCount++;
+            continue;
+          }
+          okCount++;
+          let clipDur: number | undefined;
+          if (clipDataUri) {
+            clipDur = await new Promise<number | undefined>((resolve) => {
+              const probe = new Audio();
+              const done = (v?: number) => resolve(v);
+              probe.preload = "metadata";
+              probe.onloadedmetadata = () =>
+                done(Number.isFinite(probe.duration) ? probe.duration : undefined);
+              probe.onerror = () => done(undefined);
+              setTimeout(() => done(undefined), 4000);
+              probe.src = clipDataUri!;
+            });
+          }
+
+          // [TSK-TABS-3.5] Video đã đổi ⇒ bỏ clip TTS vừa tạo (không ghi vào video mới).
+          if (!guardProject(startedPath)) return;
+
+          setSegments((prev) =>
+            prev.map((s) =>
+              s.id === seg.id
+                ? { ...s, hasAudio: !!clipDataUri, audioUrl: clipDataUri, audioDuration: clipDur }
+                : s
+            )
+          );
         }
-
-        // [TSK-TABS-3.5] Video đã đổi ⇒ bỏ clip TTS vừa tạo (không ghi vào video mới).
-        if (!guardProject(startedPath)) return;
-
-        setSegments((prev) =>
-          prev.map((s) =>
-            s.id === seg.id
-              ? { ...s, hasAudio: !!clipDataUri, audioUrl: clipDataUri, audioDuration: clipDur }
-              : s
-          )
-        );
       }
 
       // Dừng giữa chừng: giữ phần đã tạo, KHÔNG báo "hoàn tất".
@@ -6476,6 +6761,8 @@ export default function SublixStudioView({
       showToast("⚠️ Vui lòng mở hoặc kéo thả video trước khi xuất");
       return;
     }
+    // [TSK-DUCK-UX] Backend đọc config lúc xuất ⇒ ghi ngay mức hạ vừa kéo ở hộp thoại (nếu còn trong debounce).
+    await flushDuckConfig();
     // [TSK-TABS-P2] Id lượt chạy của slot — lọc sự kiện + gửi xuống backend.
     const runId = slotRunIdRef.current ?? undefined;
     setShowExportModal(false);
@@ -6780,6 +7067,13 @@ export default function SublixStudioView({
   // ── ƯỚC TÍNH THỜI GIAN TỪNG BƯỚC (tự học từ tốc độ thật của máy người dùng)
   /** Tốc độ đo được (đọc từ localStorage). */
   const [rateOverrides, setRateOverrides] = useState<Record<string, number>>({});
+  /** Whisper chạy CUDA (có bản whisper-cuda + không ép CPU) ⇒ ước tính theo RTF GPU. */
+  const [sttOnGpu, setSttOnGpu] = useState(false);
+  useEffect(() => {
+    Promise.all([sublix.getConfig(), sublix.getSttEngine()])
+      .then(([cfg, engine]) => setSttOnGpu(engine === "cuda" && cfg.stt_engine_preference !== "cpu"))
+      .catch(() => setSttOnGpu(false));
+  }, []);
   /** Mốc bắt đầu lần chạy hiện tại (ms). */
   const runStartedAtRef = useRef<number>(0);
   /** Tiến độ thật gần nhất (để lưu tốc độ khi chạy xong). */
@@ -7005,6 +7299,7 @@ export default function SublixStudioView({
         (sttModel === "base" ? "Whisper base" : "Whisper Large-v3-Turbo"),
       sttEngineId: sttSelectedEngineId || "whisper",
       sttRtfNote: sttEngines.find((engine) => engine.id === sttSelectedEngineId)?.rtfNote,
+      sttGpu: sttOnGpu,
       sourceLang: sttLang,
       translateModel: translateOptions?.model || "Ollama qwen2.5:3b",
       reasoningEffort: translateOptions?.reasoning_effort || "auto",
@@ -7028,6 +7323,7 @@ export default function SublixStudioView({
     contextualTranslate,
     selectedTtsEngine,
     rateOverrides,
+    sttOnGpu,
     workflowOptStt,
     workflowOptTranslate,
     workflowOptVoice,
@@ -7471,20 +7767,7 @@ export default function SublixStudioView({
     if (duckSaveTimerRef.current !== null) window.clearTimeout(duckSaveTimerRef.current);
     duckSaveTimerRef.current = window.setTimeout(() => {
       duckSaveTimerRef.current = null;
-      const patch = pendingDuckPatchRef.current;
-      void (async () => {
-        try {
-          const latest = (await sublix.getConfig()) as unknown as Record<string, unknown>;
-          await sublix.saveConfig(mergeConfig({ latest, patch }) as unknown as AppConfig);
-        } catch (err) {
-          showToast(`⚠️ Không lưu được tham số hạ tiếng nền: ${String(err)}`);
-        } finally {
-          // Chỉ xoá các field vừa lưu — nếu người dùng kéo tiếp trong lúc lưu thì giữ lại để lượt sau lưu.
-          const rest = { ...pendingDuckPatchRef.current };
-          for (const [k, v] of Object.entries(patch)) if (rest[k] === v) delete rest[k];
-          pendingDuckPatchRef.current = rest;
-        }
-      })();
+      void persistDuckPatch({ ...pendingDuckPatchRef.current });
     }, 400);
   };
 
@@ -8406,52 +8689,25 @@ export default function SublixStudioView({
                       syncVoicePlayback(curT, v.paused);
                     }
                   }}
-                  onError={async () => {
-                    if (!transcodedPath && filePath) {
-                      // ROUND-4 R4-01: WebView2 không giải mã được codec gốc (VP9/AV1/HEVC/H.264 high).
-                      // Tự chạy ffmpeg chuyển sang H.264 baseline + AAC rồi phát bản tạm.
-                      // Nếu transcoding cũng fail → mới fallback Cinema Visualizer.
+                  onError={() => {
+                    // [TSK-PERF-DROP] `onError` KHÔNG tự gọi transcode nữa — nó dùng
+                    // chung `ensurePreviewTranscode` (đã chống trùng) nên không thể
+                    // chạy 2 ffmpeg cùng lúc với timer `readyState`.
+                    const startedPath = filePath;
+                    if (!transcodedPath && startedPath) {
                       console.warn(
-                        "Video element could not decode in WebView2, attempting ffmpeg transcode to H.264/AAC baseline…"
+                        "Video element could not decode in WebView2 — kiểm tra codec & tạo bản xem nhanh nếu cần."
                       );
-                      // R6-06: thêm toast cho user (trước chỉ console.log, user không biết đang làm gì)
-                      showToast("⏳ WebView2 không giải mã được codec — đang chuyển tạm sang H.264");
-                      // R7-02: lưu currentTime + isPlaying TRƯỚC khi transcode để resume sau
-                      const curV = videoRef.current;
-                      const resumeTime = curV?.currentTime ?? 0;
-                      const wasPlaying = curV ? !curV.paused : false;
-                      try {
-                        console.log("Đang chuyển tạm video sang H.264 để xem được trong Studio…");
-                        // [TSK-TABS-3.5] Chụp video TRƯỚC await → bỏ nếu đã đổi video.
-                        const startedPath = filePath;
-                        const previewPath = await sublix.transcodeForPreview(startedPath);
-                        if (!guardProject(startedPath)) return;
-                        setTranscodedPath(previewPath);
-                        // R7-02: đợi React remount video element rồi play() + seek về currentTime cũ
-                        setTimeout(() => {
-                          const v2 = videoRef.current;
-                          if (!v2) return;
-                          if (resumeTime > 0 && Number.isFinite(resumeTime)) {
-                            try {
-                              v2.currentTime = Math.max(0, Math.min(resumeTime, (v2.duration || resumeTime) - 0.1));
-                            } catch (e) {
-                              // ignore
-                            }
-                          }
-                          if (wasPlaying) {
-                            v2.play().catch((e) => console.warn("R7-02: play() failed:", e));
-                          }
-                        }, 250);
-                        // R7-03: sửa toast nói quá — không hứa "Đang phát"
-                        showToast("✅ Đã chuyển sang dạng xem được");
-                        return;
-                      } catch (transcodeErr) {
-                        const errMsg = (transcodeErr as Error)?.message ?? String(transcodeErr);
-                        console.error("ffmpeg transcode failed, falling back:", transcodeErr);
-                        console.error(`Không thể chuyển tạm video: ${errMsg}`);
-                        // R6-06: báo lỗi cho user thay vì im lặng
-                        showToast(`❌ Không thể chuyển tạm video: ${errMsg}`);
-                      }
+                      void (async () => {
+                        const outcome = await ensurePreviewTranscode(startedPath, "onError");
+                        // Đang chạy / xong ⇒ bản xem nhanh sẽ thay thế video gốc.
+                        if (outcome === "running" || outcome === "done") return;
+                        // Không tạo được bản xem nhanh ⇒ fallback Cinema Visualizer.
+                        console.warn("Falling back to Cinema Visualizer.");
+                        setVideoPlayError(true);
+                        showToast("⚠ Không phát được video — chuyển sang Cinema Visualizer.");
+                      })();
+                      return;
                     }
                     console.warn("Falling back to Cinema Visualizer.");
                     setVideoPlayError(true);
@@ -8466,6 +8722,62 @@ export default function SublixStudioView({
                   }}
                 />
               ) : null}
+
+              {/* [TSK-PERF-DROP] Overlay tạo bản xem nhanh (chạy NỀN): % tiến trình
+                  + nút Huỷ. Timeline + sóng âm vẫn hiện bình thường (không chờ). */}
+              {transcodeStatus && (
+                <div
+                  className="studio-transcode-overlay"
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 10,
+                    background: "rgba(8, 10, 14, 0.72)",
+                    zIndex: 5,
+                    pointerEvents: "auto",
+                  }}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ac)" }}>
+                    ⏳ Đang tạo bản xem nhanh ({Math.round(transcodeStatus.percent)}%)
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: "#94a3b8",
+                      textAlign: "center",
+                      maxWidth: 320,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    Codec không phát được trong WebView2 — đang tạo bản H.264 chạy nền.
+                    Timeline và sóng âm vẫn dùng được ngay.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleCancelTranscode();
+                    }}
+                    style={{
+                      padding: "6px 16px",
+                      borderRadius: 6,
+                      border: "1px solid var(--ac)",
+                      background: "transparent",
+                      color: "var(--ac)",
+                      cursor: "pointer",
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Huỷ
+                  </button>
+                </div>
+              )}
 
               {/* 1. DROPZONE KHI CHƯA CÓ VIDEO HOẶC KÉO THẢ TỆP (Chuẩn ảnh minh ha EZMAXSUB) */}
               {!filePath && (
@@ -10115,7 +10427,7 @@ export default function SublixStudioView({
                       <strong>Trộn 1 đường tiếng (Mixed / Ducking)</strong>
                     </div>
                     <p className="studio-export-option-desc">
-                      Hòa trộn tiếng gốc và giọng thuyết minh AI thành 1 track duy nhất (tự động giảm nhỏ nhạc nền khi có lời nói). Thích hợp đăng lên Facebook, YouTube, TikTok.
+                      Hòa trộn tiếng gốc và giọng thuyết minh AI thành 1 track duy nhất (tự động giảm nhỏ nhạc nền khi có lời nói — chỉnh được ngay bên dưới). Thích hợp đăng lên Facebook, YouTube, TikTok.
                     </p>
                   </div>
 
@@ -10139,6 +10451,28 @@ export default function SublixStudioView({
                     </p>
                   </div>
                 </div>
+
+                {/* [TSK-DUCK-UX] Chỉnh mức hạ NGAY tại hộp thoại xuất — dùng CHUNG state
+                    `duckParams` + `handleSetDuckingField` với bước "Lồng tiếng", không có state thứ 2. */}
+                {exportAudioMode === "mixed" ? (
+                  <div className="studio-export-ducking">
+                    <DuckingControls
+                      variant="export"
+                      title="Mức hạ tiếng gốc khi có thoại"
+                      hint="áp dụng cho lần xuất này"
+                      level={duckParams.duckLevel}
+                      bridgeSec={duckParams.bridgeGapSec}
+                      onLevelChange={(value) => handleSetDuckingField("ducking_level", value)}
+                      onBridgeChange={(value) => handleSetDuckingField("ducking_bridge_sec", value)}
+                    />
+                  </div>
+                ) : (
+                  <div className="studio-export-ducking-note">
+                    {exportAudioMode === "multitrack"
+                      ? "Track 1 giữ nguyên tiếng gốc; mức hạ chỉ áp cho Track 2 (đường trộn AI). Muốn bản 1 đường đã hạ? Chọn 'Trộn 1 đường tiếng'."
+                      : "Chỉ giữ tiếng gốc — mức hạ chỉ áp cho 'Trộn 1 đường tiếng'."}
+                  </div>
+                )}
               </div>
 
               {/* PHẦN 2: PHỤ ĐỀ (SUBTITLES) */}

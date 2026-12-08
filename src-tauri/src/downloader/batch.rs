@@ -141,6 +141,7 @@ fn build_expand_command(
     ytdlp_bin: &std::path::Path,
     url: &str,
     browser_cookie: Option<&str>,
+    cookies_file: Option<&str>,
     js_runtime: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new(ytdlp_bin);
@@ -158,6 +159,8 @@ fn build_expand_command(
     }
     if let Some(b) = browser_cookie {
         cmd.arg("--cookies-from-browser").arg(b);
+    } else if let Some(file) = cookies_file {
+        cmd.arg("--cookies").arg(file);
     }
     cmd.arg("--").arg(url);
     cmd.env("PYTHONIOENCODING", "utf-8");
@@ -195,6 +198,7 @@ pub fn expand_playlist(
     app: &AppHandle,
     url: &str,
     browser_cookies: Option<&str>,
+    cookies_file: Option<&str>,
 ) -> Result<PlaylistExpansion> {
     if !super::is_valid_http_url(url) {
         return Err(anyhow::anyhow!("Link không hợp lệ: chỉ chấp nhận URL http(s)://"));
@@ -205,7 +209,7 @@ pub fn expand_playlist(
     }
     let cfg = crate::config::AppConfig::load(app);
     let ytdlp_bin = super::find_ytdlp(Some(&cfg.ytdlp_path))?;
-    expand_with(&ytdlp_bin, url, browser_cookies)
+    expand_with(&ytdlp_bin, url, browser_cookies, cookies_file)
 }
 
 /// Lõi của `expand_playlist` (không cần AppHandle — dùng cho test chạy thật).
@@ -213,7 +217,9 @@ pub fn expand_with(
     ytdlp_bin: &std::path::Path,
     url: &str,
     browser_cookies: Option<&str>,
+    cookies_file: Option<&str>,
 ) -> Result<PlaylistExpansion> {
+    let cookies_file = super::usable_cookies_file(cookies_file);
     let js_runtime: Option<String> = match super::find_js_runtime() {
         Ok(Some((runtime, path))) => Some(format!("{}:{}", runtime, path.display())),
         Ok(None) | Err(_) => None,
@@ -222,7 +228,7 @@ pub fn expand_with(
 
     info!("📃 Expanding playlist via yt-dlp --flat-playlist: {}", url);
     let mut output = run_with_watchdog(
-        build_expand_command(ytdlp_bin, url, cookie, js_runtime.as_deref()),
+        build_expand_command(ytdlp_bin, url, cookie, cookies_file.as_deref(), js_runtime.as_deref()),
         EXPAND_TIMEOUT_SECS,
     )?;
     // Cookie trình duyệt hay bị khóa (Edge/Chrome đang mở) → thử lại không cookie.
@@ -232,7 +238,7 @@ pub fn expand_with(
     {
         warn!("expand_playlist: cookie lỗi → thử lại không dùng cookie");
         output = run_with_watchdog(
-            build_expand_command(&ytdlp_bin, url, None, js_runtime.as_deref()),
+            build_expand_command(ytdlp_bin, url, None, cookies_file.as_deref(), js_runtime.as_deref()),
             EXPAND_TIMEOUT_SECS,
         )?;
     }

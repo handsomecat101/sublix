@@ -12,11 +12,11 @@
 | Field | Value |
 |-------|-------|
 | **Project Name** | **Sublix** |
-| **Bản Build Hiện Tại** | `v0.15.0` (dev mode — chạy qua `Chay-Sublix.bat`) — **đã push 2026-10-30** gồm v0.14 (kiểu phụ đề, che hardsub) + v0.15 (tab Khám phá) + tab **Xưởng AI (Thử nghiệm, ⏸️ tạm dừng — xem `docs/XUONG_AI_PLAN.md` đầu file)** |
-| **Git Commit** | nhánh `master` (`origin` = `https://github.com/handsomecat101/sublix.git`) — đã push đủ; nhánh `wip/lab-c5` (C5 dở dang, chỉ local) |
-| **Máy khác (PC nhà, RTX 3090)** | Sau `git pull`: `npm install` + build lại Rust; model/cấu hình KHÔNG nằm trong git (đặt lại trong Cài đặt); nhánh CUDA chưa kiểm ở máy dev (máy dev không có NVIDIA) ⇒ lỗi gì ghi `ISSUE_LOG.md` |
+| **Bản Build Hiện Tại** | `v0.15.0` (dev mode — chạy qua `Chay-Sublix.bat`) — **Bản hợp nhất PC RTX 3090 + GitHub `master` (2026-12-08)**: Studio RTX 3090 (NVENC/CUDA preview, Batch TTS Kokoro GPU, dịch song song, Ducking UX, WebView2 capture) + Xưởng AI (OpenMontage Agent Studio + Video ngắn 9:16 + Recap) |
+| **Git Commit** | nhánh `master` hợp nhất (`origin` = `https://github.com/handsomecat101/sublix.git`) — tag sao lưu cục bộ: `backup/pc3090-pre-merge-2026-12-08` & `backup/laptop-master-2026-12-08` |
+| **Tương thích 2 máy (PC 3090 & Laptop AMD)** | PC RTX 3090 dùng CUDA/NVENC + Kokoro `--device auto`; Laptop AMD iGPU dùng Ollama ROCm + Whisper/Kokoro fallback CPU; model & API key đặt lại trong Cài đặt |
 | **Workspace Máy Dev** | `C:\AI Project\Sublix` (máy: Win11 11 Home build 26200, AMD Ryzen AI Max 390, 31 GB RAM, **không có GPU NVIDIA**) |
-| **Trạng Thái** | 🟢 Sẵn sàng làm việc — `cargo build` OK, `cargo test --lib` **60/60 PASS**, `npx tsc --noEmit` 0 lỗi, `npm run build` OK, guard `npm run verify:version` PASS exit 0 (6/6 nguồn = `0.11.36`); app chạy dev + verify GUI qua CDP (port 9223) |
+| **Trạng Thái** | 🟢 Sẵn sàng làm việc — `cargo test --lib` **782 pass/0 fail/35 ignored**, `node --test` **507/507** + **14/14** Agent Studio, `tsc --noEmit` 0 lỗi, `npm run build` OK, `npm run verify:version` PASS (6/6 nguồn = `0.15.0`); app chạy dev (`Chay-Sublix.bat`) + CDP (port 9223) |
 | **Provider Dịch Đang Dùng** | `ollama` (`qwen2.5:3b`, chạy **iGPU qua ROCm**) — vì `llama-server.exe` bị Smart App Control chặn, xem `BUG-H09` |
 | **Preset Phần Cứng** | **4 preset**: Thuần CPU · GPU Tầm Trung (4-8GB) · GPU Khủng (12-24GB) · **GPU Tích Hợp AMD (Radeon / Ryzen AI)** — preset AMD dùng Ollama + iGPU |
 | **Pipeline A→Z** | ✅ **Verify đầy đủ** trên máy này: Video → Whisper STT (CPU) → sherpa phân vai → Ollama dịch (**iGPU**) → Kokoro TTS → ffmpeg xuất (2 track audio + subtitle). File: `%APPDATA%\com.sublix.desktop\downloads\A2Z_TEST_EN_dubbed.mp4` |
@@ -34,6 +34,7 @@
 | TypeScript `npx tsc --noEmit` | ✅ ĐẠT | exit 0, 0 lỗi | Mavis |
 | BUG-074 — Xuất video có tiếng Việt (map `vietneu:` → `kokoro:` ở backend) | ✅ ĐẠT | File `StarCraft…_dubbed.mp4` có track `aac` thứ 2; đối chiếu giọng: correlation với giọng Kokoro = **0,6921** (track AI) vs **0,0346** (track gốc) | Mavis (đo bằng ffprobe + script tương quan) |
 | BUG-075 — TTS batch mode (nạp model 1 lần) | ✅ ĐẠT | Batch 5 câu **16,1s** (legacy 62s); xuất 78 câu ~**2 phút**; per-line 12,4s → ~1,2s | Mavis (đo trực tiếp trên app live) |
+| **TSK-TTS-FAST: Batch TTS Studio (v0.15.0)** | ✅ ĐẠT | Batch TTS 29 câu: **1,95 s/câu vs 12,4 s/câu (nhanh 6,37×)** · Kokoro `--device auto` + fallback CPU · Dịch song song ≤4 lô · `cargo test --lib` 671/671 PASS · `node --test` 498/498 PASS · `tsc` 0 lỗi | mcode + Gemini (đo độc lập ngoài app) |
 | Video Trung Quốc 26 phút (323 câu) trong app | ❌ CHƯA ĐẠT | Project bị thay thế trong app lúc anh tự chạy A→Z trên StarCraft; cần nạp lại video + chạy lại STT/dịch | Chờ anh Tuấn quyết định có chạy lại không |
 
 ---
@@ -53,9 +54,8 @@
 
 ## 🟡 Task Đang Làm (In Progress - Lock)
 
-*(Hiện không có task nào đang khóa)*
-
-
+| ID | Task | Agent | Bắt đầu | Ghi chú |
+|----|------|-------|---------|---------|
 ---
 
 ## ⏳ Task Chờ (Backlog / Roadmap)
@@ -63,7 +63,6 @@
 | ID | Task | Agent dự kiến | Priority | Ghi chú ngắn |
 |----|------|---------------|----------|--------------|
 | `TSK-V015-DISC-B` | v0.15 nấc B — danh mục, tự dịch từ khoá Việt→Trung, YouTube hot (API key tuỳ chọn) | mcode / agy | 🟡 MEDIUM | sau nấc A |
-| `TSK-V015-BROWSER-SPIKE` | v0.15 nấc C — thử trình duyệt nhúng (TikTok/Douyin) + nút "Tải video đang xem"; trang ngoài KHÔNG có quyền gọi lệnh Tauri | agy / Sonnet | 🟢 LOW | độc lập, thử kỹ thuật 1 ngày |
 | `TSK-BATCH` | Batch: chạy lồng tiếng cả danh sách video 1 lần (gộp `TSK-022.2`) | — | 🟡 MEDIUM | sau v0.15 |
 | `TSK-RECAP-CONTENT-TEAM` | **PO chốt 2026-10-30:** chốt quy trình recap bằng 1 team nội dung (người + agent đóng vai: nắm cốt truyện · xem gameplay · viết lời bình · dựng) làm thử video thật TRƯỚC; ổn mới làm phần mềm | PO + điều phối | 🟡 MEDIUM | `docs/RECAP_WORKFLOW.md`; C5 dở ở nhánh `wip/lab-c5` |
 | `TSK-AI-RECAP-1` | Dựng AI nấc 1: reel highlight từ gameplay dài (chia cảnh + lọc cutscene + 9:16 + chữ nhảy) | — | 🟡 MEDIUM | `docs/GAME_RECAP_RESEARCH.md` — cần kế hoạch chi tiết |
@@ -78,7 +77,26 @@
 
 | ID | Task | Agent | Ngày xong | Kết quả / Version (1 câu ngắn) |
 |----|------|-------|-----------|--------------------------------|
+| `TSK-SYNC-UNIFIED-MASTER` | Hợp nhất nhánh PC RTX 3090 (GPU/TTS batch/Ducking/Shorts) + GitHub `master` (Agent Studio OpenMontage) về 1 nhánh `master` + fix `BUG-H46` | Antigravity | 2026-12-08 | ✅ Merge sạch 1 nhánh `master` duy nhất (đã push `origin/master`); `cargo test --lib` **782/782**, `node --test` **507+14 PASS**, `tsc` 0 lỗi, `npm run build` OK, `verify:version` 6/6 = `0.15.0` |
 | `TSK-LAB-AGENT-STUDIO` | Xây dựng Xưởng Phim AI Agent (OpenMontage × Dzine v2.0 × Kho Lock × Agent Ngoài) + 2 video mẫu 30s | Antigravity Swarm | 2026-11-23 | ✅ `src/views/lab/agentStudio/**` + `docs/XUONG_AI_AGENT_STUDIO.md` + `demo-story-30s.mp4` (Sci-Fi) & `rua-va-tho-30s.mp4` (Pixar/Anime, 100% Dzine); 34/34 test PASS · tsc/vite OK |
+| `TSK-SHORTS-07` | UI Video ngắn + clip factory E2E: `views/lab/shorts/*`, `lib/lab/shortsModel.ts` + `shortsSelect.ts`, nối `LabView`/`templates`, wrapper sự kiện Shorts | OpenCode (worker C) | 2026-11-10 | ✅ 7 component + 3 CSS (<300 dòng/file); **9 test model** (`node --test` **507/507**); luồng chọn video → `lab_analyze` → 3–8 cửa sổ → tick/hook/profile → `shorts_build` → tiến trình/Huỷ → kết quả; `tsc` 0 lỗi, `cargo test --lib` **782 pass/0 fail/35 ignored**; backend chưa có `shorts_select` nên dùng bản TS tạm |
+| `TSK-SHORTS-09` | Recap 60–90 giây backend: `shorts/recap_short.rs` + `lab/prompts/short_recap.md` + test | OpenCode (worker D) | 2026-11-10 | ✅ `recap_short.rs` 299 dòng + test 286 dòng; **6/6 test thuần + 1 render ignored**: 150 từ/58,5s (ngân sách 54–66s), **1080×1920/58,50s/h264+aac**; dùng `plan_draft` (allocate/scenes) → `ShortPlan`, hook + caption; `cargo test --lib` **782 pass/0 fail/35 ignored**; `tsc` 0 lỗi |
+| `TSK-SHORTS-06` | Lệnh backend + huỷ + manifest: `shorts/plan.rs`, `batch.rs`, `commands.rs`; đăng ký `shorts_build`/`shorts_cancel` + wrapper TS | OpenCode (worker D) | 2026-11-10 | ✅ `plan.rs` 206 + `batch.rs` 232 + `commands.rs` 243 dòng; **7/7 test thuần + 1 render ignored**: 2 clip **1080×1920/15,00s/h264+aac**, `manifest.json` đủ nguồn/cửa sổ/lý do, huỷ giữa chừng OK; `cargo test --lib` **775 pass/0 fail/34 ignored**; `tsc` 0 lỗi |
+| `TSK-SHORTS-11` | QA đầu ra Shorts: `qa.rs` + nối QA vào `batch.rs` (ffprobe + ebur128 + 3 khung luma) | OpenCode (worker B) | 2026-11-10 | ✅ `qa.rs` 280 + `qa_tests.rs` 180 dòng; `batch.rs` 267 dòng (QA sau render, ghi `qa` vào manifest, giữ file lỗi); **6/6 test `shorts_qa` + 8/8 `shorts_build` (1 ignored)**; render thật 2 clip 1080×1920/15s, QA bắt loudness −21.8 LUFS; `cargo test --lib` **776 pass/0 fail/34 ignored**; `tsc` 0 lỗi |
+| `TSK-SHORTS-05` | Hook 3 giây + thanh tiến trình + logo tuỳ chọn: `shorts/overlay.rs` + test render 2 khung PNG | OpenCode (worker D) | 2026-11-10 | ✅ `overlay.rs` 234 dòng + test 254 dòng; **8/8 test `shorts_overlay`** + 1 render ignored **1080×1920/12,00s/h264+aac** (PNG giây 1 hook, giây 10 progress); `cargo test --lib` **762 pass/0 fail/33 ignored**; `tsc` 0 lỗi; ghi `BUG-H45` |
+| `TSK-SHORTS-08` | Cầu nối dub ngắn backend: `shorts/dub_bridge.rs` + test — project dịch → ShortPlan 1080×1920, caption Việt, nền gốc hạ | OpenCode (worker C) | 2026-11-10 | ✅ `dub_bridge.rs` 284 dòng + test 295 dòng; **8/8 test `shorts_dub`**; caption 2 dòng, audio gốc 0.20 + voice 1.25, hỗ trợ `dubbed_video`/`voice_audio`; `cargo test --lib` **762 pass/0 fail/33 ignored**; `tsc` 0 lỗi |
+| `TSK-SHORTS-10` | Chấm highlight Reel (D): `shorts/highlight.rs` + test fixture 20 phút | OpenCode (worker B) | 2026-11-10 | ✅ `highlight.rs` 299 dòng + `highlight_tests.rs` 234 dòng; **5/5 test `shorts_highlight`**; âm thanh 45% + cắt 25% + thoại 18% + lặng 12%; quét 120/1200s ≤10%; `cargo test --lib` **762 pass/0 fail/33 ignored**; `tsc` 0 lỗi |
+| `TSK-SHORTS-04` | Canvas 3 chế độ `blur/crop/split`: `shorts/layout.rs` + `canvas.rs`; nguồn 16:9/9:16/4:3/1:1, số chẵn, golden graph | OpenCode (worker C) | 2026-11-10 | ✅ `layout.rs` 201 dòng + `canvas.rs` 94 dòng; **30 test mới** (27 pure + 3 render thật `#[ignore]` → 1080×1920, SAR 1:1, DAR 9:16); `cargo test --lib` **741 pass/0 fail/32 ignored**; `tsc` 0 lỗi |
+| `TSK-SHORTS-03` | Phụ đề dọc: chia cue tối đa 2 dòng, 14–18 ký tự/dòng, ngắt nghĩa tiếng Việt, 3 preset (vàng nảy mặc định) | OpenCode (worker D) | 2026-11-10 | ✅ `caption_layout.rs` 293 dòng + `caption.rs` 277 dòng (giữ `\N`, `MarginV 672`, `PlayRes 1080×1920`); **20/20 test `shorts_caption` PASS**; `cargo test --lib` **741 pass/0 fail/32 ignored**; `tsc` 0 lỗi |
+| `TSK-SHORTS-01` | Smoke video dọc thật: engine `src-tauri/src/shorts/` (spec/canvas/caption/render) + test `shorts_smoke` | OpenCode (worker D) | 2026-11-10 | ✅ MP4 **1080×1920, 18,00s, h264/yuv420p 30fps, audio AAC** (8,26 MB); `cargo test --lib` **693 pass/0 fail** (671 cũ không giảm) + 22 test mới; `tsc` 0 lỗi |
+| `TSK-SHORTS-02` | Chọn cửa sổ clip 15–45s từ `LabAnalysis` (không trùng, không rác, có lý do) | OpenCode (worker B) | 2026-11-10 | ✅ `shorts/select.rs` + `select_tests.rs` (295/252 dòng); 8 test mới PASS; `cargo test --lib` **741 pass/0 fail/32 ignored**; `tsc` 0 lỗi |
+| `TSK-TTS-FAST` | Tạo giọng Studio quá chậm (1 câu/tiến trình) → batch 25 câu/lô + auto device Kokoro + dịch song song ≤4 lô | mcode + Gemini | 2026-11-07 | ✅ Batch TTS nhanh 6,37× (12,4s → 1,95s/câu) · Kokoro auto device + fallback CPU · Dịch song song ≤4 lô · docs/TTS_GPU_KOKORO.md · cargo test 671/671 PASS · tsc 0 lỗi · node 498/498 PASS |
+| `TSK-SPLIT-PREVIEW` | Tách `dubbing/preview.rs` (1.770 dòng) thành module < 300 dòng, refactor thuần | OpenCode | 2026-11-07 | ✅ `dubbing/preview/` 17 file (lớn nhất 230 dòng), `mod.rs` re-export đúng API cũ · 20/20 test preview giữ nguyên · `cargo test --lib` 671 pass/0 fail, `cargo check` 0 warning |
+| `TSK-DUCK-UX` | Hạ tiếng gốc mạnh hơn (0 % = tắt hẳn, 4 nấc nhanh) + chỉnh ngay trong hộp thoại Xuất video (chế độ Trộn) | OpenCode | 2026-11-07 | ✅ `DuckingControls` dùng chung bước Lồng tiếng + hộp thoại Xuất · `flushDuckConfig` chống lệch 400 ms · `cargo test --lib` **653/653** · `tsc` 0 lỗi · `node --test` **486/486** (vector 11: level 0 = −60 dB) |
+| `TSK-PERF-DROP` | Kéo thả video vào timeline Studio ⇒ CPU 100 %, treo lâu — đo ngoài app rồi sửa (`BUG-H37..H40`) | mcode + 2 worker | 2026-11-01 | ✅ `dubbing/preview.rs` (async+spawn_blocking, NVENC/CUDA 6,22× realtime, nền+%+Huỷ, cache, dự phòng) · transcode cũ **2,39× ≈ 23,5 phút** (19,9 % CPU) → mới **6,22× ≈ 9 phút** (12,1 % CPU) + file WebView2 phát được ⇒ **0 giây**; `cargo test --lib` **651/651** · `tsc` 0 lỗi · `node --test` **130/130** |
+| `TSK-DL-CAPTURE` | Cửa sổ "Bắt video từ trang" (WebView2 nghe mạng) + sửa `BUG-H31..H34` + `-N 4`, báo DRM/live, ô cookies.txt | Claude Code | 2026-10-31 | ✅ Chạy thật: HLS `blob:` kèm cookie, MP4, luồng Mux qua internet, huỷ sạch; trang ngoài bị chặn IPC |
+| `TSK-RESEARCH-VIDEO-CAPTURE` | Nghiên cứu Video Capture Soft + DownloadHelper cho downloader | Claude Code (worker) | 2026-10-31 | ✅ `docs/RESEARCH_VIDEO_CAPTURE_SOFT.md` — top-5 ưu tiên; ghi `BUG-H31..H33`; hướng bắt link: trình duyệt nhúng + quan sát mạng WebView2 |
+| `TSK-PC3090-ENV` | Tích hợp fork làm bản chuẩn + rà lỗi chạy trên PC nhà RTX 3090 | Claude Code (leader) | 2026-10-30 | ✅ Pipeline thật 45 s OK (CUDA STT→MiniMax→Kokoro→xuất); fix `BUG-H25..H30` |
 | `TSK-LAB-R3` | Nghiên cứu quy trình recap cốt truyện game nhiều vai AI | Opus | 2026-10-30 | ✅ `docs/RECAP_WORKFLOW.md` — 6 bước, 2 điểm duyệt, chi phí 10 giờ, 11 việc R3-x |
 | `TSK-LAB-C4` | Viết lời bình + dựng nháp (TTS thật → khớp cảnh → dự án Studio) | mcode + OpenCode | 2026-10-29 | ✅ `166e6d5` — dựng thật 36 s → video 11,6 s |
 | `TSK-LAB-U1D` | Mở trong Studio nạp SẴN lời bình + sửa 3 lỗi nhỏ của U1C | Antigravity | 2026-10-29 | ✅ mapDubbingProjectToPersistedTab nạp sẵn segments/speakers vào Studio; buffer sự kiện lab; bắt lỗi runId/draftPath; 25/25 test lab PASS; 84/84 studio-tabs PASS; tsc/vite build OK |

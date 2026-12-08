@@ -91,6 +91,8 @@ fn audio_req(format: &str) -> super::super::DownloadRequest {
         extract_subtitles: false,
         subtitle_langs: None,
         reup: Default::default(),
+        referer: None,
+        title_hint: None,
     }
 }
 
@@ -125,6 +127,7 @@ fn expand_command_args() {
         "https://www.youtube.com/playlist?list=PLx",
         Some("edge"),
         None,
+        None,
     );
     let args = args_of(&cmd);
     assert!(args.contains(&"--flat-playlist".to_string()));
@@ -143,7 +146,7 @@ fn expand_command_args() {
 fn live_expand_playlist() {
     let Ok(url) = std::env::var("SUBLIX_LIVE_PLAYLIST_URL") else { return };
     let bin = super::super::find_ytdlp(None).expect("yt-dlp");
-    let exp = expand_with(&bin, &url, None).expect("expand playlist");
+    let exp = expand_with(&bin, &url, None, None).expect("expand playlist");
     println!("LIVE playlist '{:?}': {} mục (total={}, truncated={})",
         exp.title, exp.entries.len(), exp.total, exp.truncated);
     for e in exp.entries.iter().take(2) {
@@ -175,4 +178,58 @@ fn live_download_mp3() {
         .collect();
     println!("LIVE mp3 files: {mp3:?}");
     assert!(!mp3.is_empty());
+}
+
+#[test]
+fn direct_links_get_distinct_file_names() {
+    // BUG-H32: 2 link index.m3u8 khác site không được ra cùng tên file.
+    let dir = std::env::temp_dir();
+    let mut a = audio_req("max");
+    a.url = "https://a.example.com/x/index.m3u8".to_string();
+    let mut b = audio_req("max");
+    b.url = "https://b.example.com/y/index.m3u8".to_string();
+    assert_ne!(super::super::output_template(&dir, &a), super::super::output_template(&dir, &b));
+}
+
+#[test]
+fn known_platforms_keep_the_video_id_template() {
+    let dir = std::env::temp_dir();
+    let mut req = audio_req("max");
+    req.url = "https://www.youtube.com/watch?v=abc".to_string();
+    let name = super::super::output_template(&dir, &req);
+    assert!(name.to_string_lossy().ends_with("%(title)s [%(id)s].%(ext)s"));
+}
+
+#[test]
+fn captured_link_uses_page_title_and_referer() {
+    let dir = std::env::temp_dir();
+    let mut req = audio_req("max");
+    req.url = "https://cdn.example.com/v/index.m3u8".to_string();
+    req.title_hint = Some("Bài giảng: 100%".to_string());
+    req.referer = Some("https://example.com/watch/1".to_string());
+    let name = super::super::output_template(&dir, &req).to_string_lossy().to_string();
+    assert!(name.contains("Bài giảng 100%%"));
+    let cmd = super::super::build_download_command(
+        std::path::Path::new("yt-dlp"), &dir, &req, None, None, None,
+    );
+    let args = args_of(&cmd);
+    assert!(args.windows(2).any(|w| w[0] == "--referer" && w[1] == "https://example.com/watch/1"));
+}
+
+#[test]
+fn fragments_run_in_parallel_except_bilibili() {
+    let dir = std::env::temp_dir();
+    let mut req = audio_req("max");
+    let value_for = |req: &super::super::DownloadRequest| {
+        let cmd = super::super::build_download_command(
+            std::path::Path::new("yt-dlp"), &dir, req, None, None, None,
+        );
+        let args = args_of(&cmd);
+        let at = args.iter().position(|a| a == "--concurrent-fragments").expect("có cờ -N");
+        args[at + 1].clone()
+    };
+    req.url = "https://www.youtube.com/watch?v=abc".to_string();
+    assert_eq!(value_for(&req), "4");
+    req.url = "https://www.bilibili.com/video/BV1".to_string();
+    assert_eq!(value_for(&req), "1");
 }

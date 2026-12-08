@@ -20,6 +20,7 @@ pub mod glossary_check;
 pub mod glossary_parse;
 pub mod glossary_prompt;
 pub mod glossary_store;
+pub mod parallel;
 pub mod pronoun_audit;
 pub mod server;
 
@@ -411,7 +412,133 @@ where
     }
 }
 
+/// Số chunk dịch chạy **SONG SONG** tối đa (giới hạn cứng).
+///
+/// - 4 = mặc định: 323 câu / chunk 15 = 22 chunk ⇒ tuần tự = 22 lượt gọi API,
+///   song song 4 ⇒ ~6 lượt ⇒ bước tạo phụ đề nhanh hơn nhiều.
+/// - Hạ xuống **2** nếu MiniMax Token Plan báo lỗi 429 / hạn mức tuần.
+pub const TRANSLATE_PARALLEL_CHUNKS: usize = 4;
+
+/// Dịch MỘT chunk theo provider đang cấu hình (tách riêng để chạy song song).
+///
+/// Giữ NGUYÊN logic retry/fallback của `translate_chunk_with_fallback`.
+fn translate_chunk_for_provider(
+    chunk: &[String],
+    source: &str,
+    target: &str,
+    model: TranslationModelVariant,
+    pref: EnginePreference,
+    cfg: &crate::config::AppConfig,
+) -> Vec<String> {
+    match cfg.translation_provider.to_lowercase().as_str() {
+        "deepseek" => translate_chunk_with_fallback(
+            chunk,
+            source,
+            target,
+            model,
+            pref,
+            cfg,
+            "DeepSeek",
+            || {
+                server::translate_batch_via_deepseek(
+                    chunk,
+                    source,
+                    target,
+                    &cfg.deepseek_api_key,
+                    &cfg.deepseek_model,
+                    &cfg.glossary,
+                )
+            },
+        ),
+        "openrouter" => translate_chunk_with_fallback(
+            chunk,
+            source,
+            target,
+            model,
+            pref,
+            cfg,
+            "OpenRouter",
+            || {
+                server::translate_batch_via_openrouter(
+                    chunk,
+                    source,
+                    target,
+                    &cfg.openrouter_api_key,
+                    &cfg.openrouter_model,
+                    &cfg.glossary,
+                )
+            },
+        ),
+        "minimax" => translate_chunk_with_fallback(
+            chunk,
+            source,
+            target,
+            model,
+            pref,
+            cfg,
+            "MiniMax",
+            || {
+                server::translate_batch_via_minimax(
+                    chunk,
+                    source,
+                    target,
+                    &cfg.minimax_api_key,
+                    &cfg.minimax_model,
+                    &cfg.glossary,
+                )
+            },
+        ),
+        "ollama" => translate_chunk_with_fallback(
+            chunk,
+            source,
+            target,
+            model,
+            pref,
+            cfg,
+            "Ollama",
+            || {
+                server::translate_batch_via_ollama(
+                    chunk,
+                    source,
+                    target,
+                    &cfg.ollama_url,
+                    &cfg.ollama_model,
+                    &cfg.glossary,
+                )
+            },
+        ),
+        _ => translate_chunk_with_fallback(
+            chunk,
+            source,
+            target,
+            model,
+            pref,
+            cfg,
+            "Local llama-server",
+            || {
+                server::translate_batch_via_server(
+                    chunk,
+                    source,
+                    target,
+                    model,
+                    pref,
+                    &cfg.glossary,
+                )
+            },
+        ),
+    }
+}
+
 /// Translate a batch of texts using active provider, chunking into sub-batches of 15 items.
+///
+/// **TSK-TTS-FAST (phần C):** các chunk chạy **SONG SONG** (tối đa
+/// [`TRANSLATE_PARALLEL_CHUNKS`] luồng đồng thời) thay vì tuần tự — đường dịch
+/// MiniMax là gọi mạng nên latency cộng dồn làm bước tạo phụ đề "ỳ ạch".
+///
+/// - Thứ tự kết quả: **đúng thứ tự `items` gốc** (chunk hoàn thành lộn xộn vẫn
+///   ghép đúng chỗ) — xem `parallel::assemble_ordered`.
+/// - Cờ huỷ: giữ nguyên semantics cũ — huỷ ⇒ dừng và **trả partial**.
+/// - Logic retry/fallback: **không đổi** (vẫn qua `translate_chunk_with_fallback`).
 pub fn translate_batch_with_config(
     items: &[String],
     source: &str,
@@ -427,120 +554,45 @@ pub fn translate_batch_with_config(
     // Muc do suy luan: gan 1 lan truoc khi di (config-driven, xem `translate::reasoning`).
     server::set_reasoning_effort(&cfg.llm_reasoning_effort);
 
-    let mut results = Vec::with_capacity(items.len());
     let chunk_size = 15;
+    let bounds = parallel::chunk_bounds(items.len(), chunk_size);
+    let chunk_count = bounds.len();
+    if chunk_count == 0 {
+        return Vec::new();
+    }
 
-    for chunk in items.chunks(chunk_size) {
-        if crate::dubbing::is_dubbing_cancelled() {
-            // R4-06: thay vì return rỗng (gây báo oan "0/x câu"), trả về
-            // partial results (các chunk ĐÃ dịch xong). Caller sẽ tự check
-            // is_dubbing_cancelled() sau để báo "đã hủy ở x/y".
-            warn!(
-                "🛑 Translation batch cancelled by user after {} segments done",
-                results.len()
-            );
-            return results;
-        }
+    // So luong chay song song: gioi han 4, khong vuot so chunk thuc te.
+    let max_parallel = TRANSLATE_PARALLEL_CHUNKS.min(chunk_count).max(1);
 
-        let chunk_res = match cfg.translation_provider.to_lowercase().as_str() {
-            "deepseek" => translate_chunk_with_fallback(
-                chunk,
-                source,
-                target,
-                model,
-                pref,
-                cfg,
-                "DeepSeek",
-                || {
-                    server::translate_batch_via_deepseek(
-                        chunk,
-                        source,
-                        target,
-                        &cfg.deepseek_api_key,
-                        &cfg.deepseek_model,
-                        &cfg.glossary,
-                    )
-                },
-            ),
-            "openrouter" => translate_chunk_with_fallback(
-                chunk,
-                source,
-                target,
-                model,
-                pref,
-                cfg,
-                "OpenRouter",
-                || {
-                    server::translate_batch_via_openrouter(
-                        chunk,
-                        source,
-                        target,
-                        &cfg.openrouter_api_key,
-                        &cfg.openrouter_model,
-                        &cfg.glossary,
-                    )
-                },
-            ),
-            "minimax" => translate_chunk_with_fallback(
-                chunk,
-                source,
-                target,
-                model,
-                pref,
-                cfg,
-                "MiniMax",
-                || {
-                    server::translate_batch_via_minimax(
-                        chunk,
-                        source,
-                        target,
-                        &cfg.minimax_api_key,
-                        &cfg.minimax_model,
-                        &cfg.glossary,
-                    )
-                },
-            ),
-            "ollama" => translate_chunk_with_fallback(
-                chunk,
-                source,
-                target,
-                model,
-                pref,
-                cfg,
-                "Ollama",
-                || {
-                    server::translate_batch_via_ollama(
-                        chunk,
-                        source,
-                        target,
-                        &cfg.ollama_url,
-                        &cfg.ollama_model,
-                        &cfg.glossary,
-                    )
-                },
-            ),
-            _ => translate_chunk_with_fallback(
-                chunk,
-                source,
-                target,
-                model,
-                pref,
-                cfg,
-                "Local llama-server",
-                || {
-                    server::translate_batch_via_server(
-                        chunk,
-                        source,
-                        target,
-                        model,
-                        pref,
-                        &cfg.glossary,
-                    )
-                },
-            ),
-        };
+    // `is_dubbing_cancelled()` la ham thuan (atomic) => an toan khi goi tu nhieu thread.
+    // Worker dung `should_stop` de KHONG nhan chunk moi khi da huy => dung semantics
+    // "dung giua chung, tra partial" cua ban tuan tu.
+    let outcomes = parallel::map_bounded(
+        chunk_count,
+        max_parallel,
+        crate::dubbing::is_dubbing_cancelled,
+        |idx| {
+            let (start, end) = bounds[idx];
+            let chunk = &items[start..end];
+            let translated = translate_chunk_for_provider(chunk, source, target, model, pref, cfg);
+            parallel::ChunkOutcome {
+                translated,
+                source_len: chunk.len(),
+            }
+        },
+    );
 
-        results.extend(chunk_res);
+    // Ghep theo thu tu chunk goc; stop tai chunk bi huy / chunk thieu ket qua.
+    let results = parallel::assemble_ordered(&outcomes);
+
+    if crate::dubbing::is_dubbing_cancelled() {
+        // R4-06: thay vì return rỗng (gây báo oan "0/x câu"), trả về
+        // partial results (các chunk ĐÃ dịch xong). Caller sẽ tự check
+        // is_dubbing_cancelled() sau để báo "đã hủy ở x/y".
+        warn!(
+            "🛑 Translation batch cancelled by user after {} segments done",
+            results.len()
+        );
     }
 
     results
@@ -740,6 +792,11 @@ pub fn apply_translate_options(
 #[cfg(test)]
 #[path = "options_tests.rs"]
 mod options_tests;
+
+// TSK-TTS-FAST (phần C): test thuần cho dịch lô song song (không gọi mạng).
+#[cfg(test)]
+#[path = "parallel_tests.rs"]
+mod parallel_tests;
 
 #[cfg(test)]
 mod tests {

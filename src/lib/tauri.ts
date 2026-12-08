@@ -575,6 +575,41 @@ export const sublix = {
   },
 
   /**
+   * TSK-PERF-DROP: Huỷ lượt tạo bản xem nhanh đang chạy (ffmpeg nền).
+   *
+   * Trả `true` nếu đã có tiến trình transcode nào bị huỷ, `false` nếu không có.
+   */
+  async cancelTranscodeForPreview(): Promise<boolean> {
+    return await invoke<boolean>("cancel_transcode_for_preview");
+  },
+
+  /**
+   * TSK-PERF-DROP: Đọc tiến trình tạo bản xem nhanh (frontend poll mỗi ~800 ms).
+   *
+   * `null` = chưa có lượt transcode nào đang chạy (hoặc backend chưa có lệnh).
+   */
+  async transcodeForPreviewProgress(): Promise<TranscodeProgressPayload | null> {
+    return await invoke<TranscodeProgressPayload | null>(
+      "transcode_for_preview_progress"
+    );
+  },
+
+  /**
+   * TSK-PERF-DROP: Probe thông tin media bằng ffprobe (rẻ, < 200 ms).
+   *
+   * `webview2_compatible === true` ⇒ WebView2/Chromium phát được ⇒ **không cần**
+   * transcode (tiết kiệm ~9 phút GPU vô ích với file AV1/VP9 trong mp4/mov/webm).
+   *
+   * Khoá gửi là `inputPath` (camelCase) — Tauri tự đổi sang `input_path` của Rust,
+   * đúng quy ước các lệnh khác trong file này (vd `cookiesFile` → `cookies_file`).
+   */
+  async probeMediaInfo(path: string): Promise<MediaInfoPayload> {
+    return await invoke<MediaInfoPayload>("probe_media_info", {
+      inputPath: path,
+    });
+  },
+
+  /**
    * v0.11.15 ROUND-5 R5-03: Xoá tất cả preview file của 1 input trong
    * `%TEMP%\sublix_preview\` (match theo stem + size + mtime). Trả về số file đã xoá.
    * Gọi khi user đổi video hoặc clear file để tránh tích luỹ đầy %TEMP%.
@@ -769,6 +804,24 @@ export const sublix = {
     return await invoke<string>("dubbing_preview_tts", { text, voice, rate, pitch });
   },
 
+  /**
+   * [TSK-TTS-FAST] TTS theo LÔ (20–30 câu / 1 lệnh IPC).
+   *
+   * Vì sao: gọi `dubbing_preview_tts` **1 câu = 1 lệnh** ⇒ mỗi câu mở tiến trình
+   * Python nạp lại model ONNX (~325 MB) ⇒ ~14 s/câu. Gộp lô ⇒ backend nạp model
+   * 1 lần cho cả lô.
+   *
+   * `index` trong `results` = vị trí của câu trong mảng `items` **đã gửi**.
+   * Câu lỗi: `ok=false`, `audio=null`, `error="…"` (frontend giữ nguyên tiếng cũ).
+   */
+  async dubbingPreviewTtsBatch(
+    items: Array<{ text: string; voice: string }>,
+  ): Promise<{
+    results: Array<{ index: number; ok: boolean; audio: string | null; error: string | null }>;
+  }> {
+    return await invoke("dubbing_preview_tts_batch", { items });
+  },
+
   async dubbingExport(
     project: DubbingProject,
     outputPath?: string,
@@ -796,8 +849,8 @@ export const sublix = {
     return await invoke<void>("open_thanh_pham_folder");
   },
 
-  async downloaderGetInfo(url: string): Promise<VideoInfo> {
-    return await invoke<VideoInfo>("downloader_get_info", { url });
+  async downloaderGetInfo(url: string, cookiesFile?: string | null): Promise<VideoInfo> {
+    return await invoke<VideoInfo>("downloader_get_info", { url, cookiesFile: cookiesFile ?? null });
   },
 
   async downloaderStart(req: DownloadRequest): Promise<void> {
@@ -880,11 +933,32 @@ export const sublix = {
   async downloaderExpandPlaylist(
     url: string,
     browserCookies?: string | null,
+    cookiesFile?: string | null,
   ): Promise<PlaylistExpansion> {
     return await invoke<PlaylistExpansion>("downloader_expand_playlist", {
       url,
       browserCookies: browserCookies ?? null,
+      cookiesFile: cookiesFile ?? null,
     });
+  },
+
+  // BUG-H33: chọn file cookies.txt cho yt-dlp.
+  async downloaderPickCookiesFile(): Promise<string | null> {
+    return await invoke<string | null>("downloader_pick_cookies_file");
+  },
+
+  // TSK-DL-CAPTURE: cửa sổ bắt video.
+  async captureOpen(url: string): Promise<void> {
+    return await invoke<void>("capture_open", { url });
+  },
+  async captureClose(): Promise<void> {
+    return await invoke<void>("capture_close");
+  },
+  async captureCandidates(): Promise<CaptureCandidate[]> {
+    return await invoke<CaptureCandidate[]>("capture_candidates");
+  },
+  async captureExportCookies(mediaUrl: string, pageUrl: string): Promise<string | null> {
+    return await invoke<string | null>("capture_export_cookies", { mediaUrl, pageUrl });
   },
 
   // ── TSK-FEAT-VOICE-SAMPLE-CACHE ────────────────────────────────────────
@@ -1597,6 +1671,35 @@ export interface MediaPreviewPayload {
   filmstrip_thumbs: Array<{ time_sec: number; data_uri: string }>;
 }
 
+/**
+ * TSK-PERF-DROP: tiến trình tạo bản xem nhanh (transcode chạy nền).
+ *
+ * `state` do backend quyết định (thường: `running` | `done` | `error` |
+ * `cancelled`); frontend chỉ hiển thị + dùng `output_path` khi xong.
+ */
+export interface TranscodeProgressPayload {
+  state: string;
+  /** 0..100 */
+  percent: number;
+  input_path: string;
+  output_path: string | null;
+}
+
+/** TSK-PERF-DROP: thông tin media lấy từ ffprobe. */
+export interface MediaInfoPayload {
+  /** Độ dài (giây). */
+  duration_s: number;
+  width: number;
+  height: number;
+  video_codec: string;
+  audio_codec: string;
+  /**
+   * `true` ⇒ WebView2/Chromium hiện đại phát được codec + container này ⇒
+   * **không** cần tạo bản xem nhanh.
+   */
+  webview2_compatible: boolean;
+}
+
 export interface DubbingProgress {
   stage: string;
   percent: number;
@@ -1622,6 +1725,19 @@ export interface VideoInfo {
   description?: string | null;
   /** Approximate total size in bytes (BUG-051). */
   filesize_approx?: number | null;
+  /** Luồng trực tiếp: tải không tự kết thúc. */
+  is_live?: boolean;
+}
+
+/** TSK-DL-CAPTURE: một link video bắt được từ cửa sổ trình duyệt. */
+export interface CaptureCandidate {
+  id: string;
+  url: string;
+  kind: "hls" | "dash" | "file";
+  content_type: string;
+  size?: number | null;
+  page_url: string;
+  page_title: string;
 }
 
 /** TSK-FEAT-DL-PLATFORMS-REUP: tùy chọn reup (mặc định tắt). */
@@ -1647,6 +1763,8 @@ export interface DownloadRequest {
   extract_subtitles: boolean;
   subtitle_langs?: string[] | null;
   reup?: ReupOptions | null;
+  referer?: string | null;
+  title_hint?: string | null;
 }
 
 export interface DownloadProgressPayload {
@@ -1735,6 +1853,97 @@ export async function downloaderDownloadsDir(): Promise<string> {
 
 export async function downloaderFileMeta(path: string): Promise<FileMeta | null> {
   return invoke<FileMeta | null>("downloader_file_meta", { path });
+}
+
+// ---- TSK-SHORTS-06: lệnh engine Shorts ----
+
+export interface ShortsClipWindow {
+  sourceIdx: number;
+  start: number;
+  end: number;
+  score: number;
+  cutsceneScore: number;
+  dialogueRatio: number;
+  cutCount: number;
+  silenceRatio: number;
+  reasons: string[];
+}
+
+export interface ShortsCanvasInput {
+  mode: "blur" | "crop" | "split";
+  focusX: number;
+  focusY: number;
+}
+
+export interface ShortsCaptionInput {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface ShortsBuildRequest {
+  source: string;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  windows: ShortsClipWindow[];
+  outputDir: string;
+  workDir?: string | null;
+  canvas: ShortsCanvasInput;
+  captions: ShortsCaptionInput[];
+  captionPreset: string;
+  hookText: string;
+  showProgress: boolean;
+  renderPreset?: string | null;
+}
+
+export async function shortsBuild(request: ShortsBuildRequest): Promise<string> {
+  return invoke<string>("shorts_build", { request });
+}
+
+export async function shortsCancel(runId: string): Promise<void> {
+  return invoke("shorts_cancel", { runId });
+}
+
+export interface ShortsProgressEvent {
+  runId: string;
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface ShortsDoneEvent {
+  runId: string;
+  manifestPath: string;
+  clips: number;
+}
+
+export interface ShortsErrorEvent {
+  runId: string;
+  message: string;
+}
+
+/** Nghe `shorts:progress` — trả hàm gỡ nghe. */
+export async function onShortsProgress(
+  handler: (event: ShortsProgressEvent) => void,
+): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<ShortsProgressEvent>("shorts:progress", (e) => handler(e.payload));
+}
+
+/** Nghe `shorts:done` — trả hàm gỡ nghe. */
+export async function onShortsDone(
+  handler: (event: ShortsDoneEvent) => void,
+): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<ShortsDoneEvent>("shorts:done", (e) => handler(e.payload));
+}
+
+/** Nghe `shorts:error` — trả hàm gỡ nghe. */
+export async function onShortsError(
+  handler: (event: ShortsErrorEvent) => void,
+): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<ShortsErrorEvent>("shorts:error", (e) => handler(e.payload));
 }
 
 

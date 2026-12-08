@@ -6,8 +6,11 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tracing::{info, warn};
+
+/// Cache kết quả hỏi onnxruntime: 0 = chưa hỏi, 1 = không CUDA, 2 = có CUDA.
+static ORT_CUDA: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -199,6 +202,28 @@ fn ort_has_cuda() -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
+/// onnxruntime của máy đang chạy có `CUDAExecutionProvider` không.
+///
+/// Cache 1 lần / tiến trình (0 = chưa hỏi, 1 = không, 2 = có) vì mỗi lần hỏi đều
+/// spawn 1 tiến trình Python (~1 s) mà `tts_engines_status` được gọi thường xuyên.
+/// `reset_onnxruntime_cuda_cache` xoá cache sau khi cài (đổi bản onnxruntime).
+pub fn onnxruntime_has_cuda() -> bool {
+    match ORT_CUDA.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let has = ort_has_cuda();
+            ORT_CUDA.store(if has { 2 } else { 1 }, Ordering::Relaxed);
+            has
+        }
+    }
+}
+
+/// Xoá cache `onnxruntime_has_cuda` (gọi sau khi cài/đổi onnxruntime).
+pub fn reset_onnxruntime_cuda_cache() {
+    ORT_CUDA.store(0, Ordering::Relaxed);
+}
+
 /// onnxruntime cho engine ONNX: máy có NVIDIA (và người dùng không ép CPU) → `onnxruntime-gpu` + DLL CUDA 12/cuDNN 9
 /// qua gói pip `nvidia-*`; ngược lại bản CPU. Đã đủ thì không đụng (không phá môi trường Kokoro/whisper).
 pub fn install_runtime_deps(on_line: &mut dyn FnMut(&str)) -> Result<()> {
@@ -221,6 +246,8 @@ pub fn install_runtime_deps(on_line: &mut dyn FnMut(&str)) -> Result<()> {
         on_line("Cài onnxruntime (CPU)…");
         pip_install(&["onnxruntime"], |l| on_line(l))?;
     }
+    // Có thể vừa đổi bản onnxruntime ⇒ hỏi lại provider cho lần sau.
+    reset_onnxruntime_cuda_cache();
     Ok(())
 }
 

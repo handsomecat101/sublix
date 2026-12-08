@@ -27,6 +27,14 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+// TSK-TTS-FAST phần A: lệnh `dubbing_preview_tts_batch` — tổng hợp giọng lồng tiếng
+// theo LÔ (gom theo engine ⇒ nạp model ONNX 1 lần cho cả lô thay vì 1 lần/câu).
+// Tách 3 module (mỗi module < 300 dòng theo quy ước SOUL.md):
+//   tts_batch_plan = phần thuần (gom lô + ghép kết quả) · tts_batch_run = sidecar.
+pub mod tts_batch;
+pub mod tts_batch_plan;
+pub mod tts_batch_run;
+
 // TSK-FEAT-TTS-3ENGINES: engine TTS mới + chuẩn hóa số tiếng Việt (mỗi module < 300 dòng).
 pub mod tts_cloud;
 pub mod tts_common;
@@ -56,6 +64,11 @@ pub mod subtitle_burn;
 // TSK-V014-EXPORT-BURN: ghép đồ thị video (burn phụ đề) + đồ thị audio (smart ducking).
 pub mod burn_ass;
 pub mod export_video_graph;
+
+// TSK-PERF-DROP: pipeline "bản xem trước" (probe · chiến lược encode · job
+// manager nền, huỷ được, có cache theo path+size+mtime). Tách riêng để không
+// kéo theo cả pipeline dubbing.
+pub mod preview;
 
 #[cfg(test)]
 #[path = "tts_real_tests.rs"]
@@ -99,6 +112,15 @@ pub fn is_dubbing_cancelled() -> bool {
 
 pub fn reset_dubbing_cancel() {
     start_new_generation();
+}
+
+/// BUG-H29: việc dịch / tạo phụ đề không tự mở generation riêng ⇒ cờ huỷ CŨ (bấm
+/// "Dừng" một job Studio trước đó) còn sót sẽ làm dịch trả rỗng ngay. Gọi ở đầu các
+/// việc đó: chỉ xoá khi cờ đang bật, không đụng run đang chạy chưa bị huỷ.
+pub fn clear_stale_cancel() {
+    if is_dubbing_cancelled() {
+        start_new_generation();
+    }
 }
 
 pub fn kill_active_child() {
@@ -873,24 +895,33 @@ pub fn extract_filmstrip_thumbnails(
     let num_thumbs = count.clamp(4, 16);
     let interval = (duration_sec / num_thumbs as f64).max(1.0);
 
-    let out_pattern = temp_dir.join("thumb_%03d.jpg");
-    let mut cmd = Command::new(ffmpeg_bin);
-    cmd.arg("-y")
-        .arg("-i")
-        .arg(video_path)
-        .arg("-vf")
-        .arg(format!("fps=1/{interval:.3},scale=120:68:force_original_aspect_ratio=decrease"))
-        .arg("-q:v")
-        .arg("5")
-        .arg(&out_pattern);
+    // BUG-H30: KHÔNG dùng `-vf fps=1/N` — ffmpeg phải giải mã CẢ video (38 phút
+    // 1080p60 ≈ 92 s, ~8 nhân CPU) ⇒ video dài làm treo máy. Seek nhanh (`-ss`
+    // trước `-i`) tới từng mốc, mỗi mốc chỉ giải mã 1 khung.
+    for idx in 0..num_thumbs {
+        let at = (idx as f64 * interval).min((duration_sec - 0.5).max(0.0));
+        let mut cmd = Command::new(ffmpeg_bin);
+        cmd.arg("-y")
+            .arg("-ss")
+            .arg(format!("{at:.3}"))
+            .arg("-i")
+            .arg(video_path)
+            .arg("-frames:v")
+            .arg("1")
+            .arg("-vf")
+            .arg("scale=120:68:force_original_aspect_ratio=decrease")
+            .arg("-q:v")
+            .arg("5")
+            .arg(temp_dir.join(format!("thumb_{:03}.jpg", idx + 1)));
 
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let status = run_child_with_cancel(cmd, my_gen)?;
-    if !status.success() {
-        let _ = fs::remove_dir_all(&temp_dir);
-        return Ok(Vec::new());
+        let status = run_child_with_cancel(cmd, my_gen)?;
+        if !status.success() {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Ok(Vec::new());
+        }
     }
 
     let mut thumbs = Vec::new();
@@ -925,57 +956,10 @@ pub fn extract_media_preview_sync(
     input_path: &str,
     duration_sec: Option<f64>,
 ) -> Result<MediaPreviewPayload> {
-    let input = Path::new(input_path);
-    if !input.exists() {
-        return Err(anyhow::anyhow!("File không tồn tại: {}", input_path));
-    }
-
-    let ffmpeg_bin = find_ffmpeg();
-    let temp_dir = std::env::temp_dir().join(format!("sublix_prev_{}", gen_unique_id()));
-    let _ = fs::create_dir_all(&temp_dir);
-    let temp_wav = temp_dir.join("preview.wav");
-
-    // Trích xuất audio 8kHz mono pcm_s16le nhanh gấp 50-100x realtime
-    let mut extract_cmd = Command::new(&ffmpeg_bin);
-    extract_cmd
-        .arg("-y")
-        .arg("-i")
-        .arg(input)
-        .arg("-vn")
-        .arg("-ar")
-        .arg("8000")
-        .arg("-ac")
-        .arg("1")
-        .arg("-c:a")
-        .arg("pcm_s16le")
-        .arg(&temp_wav);
-
-    #[cfg(windows)]
-    extract_cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let status = extract_cmd.status().context("FFmpeg trích xuất preview audio thất bại")?;
-
-    let peaks = if status.success() && temp_wav.exists() {
-        extract_audio_peaks(&temp_wav, 800).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    let _ = fs::remove_file(&temp_wav);
-
-    let duration = duration_sec.unwrap_or(0.0);
-    let filmstrip_thumbs = if duration > 0.0 {
-        extract_filmstrip_thumbnails(&ffmpeg_bin, input, duration, 10, 0).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    let _ = fs::remove_dir_all(&temp_dir);
-
-    Ok(MediaPreviewPayload {
-        peaks,
-        filmstrip_thumbs,
-    })
+    // TSK-PERF-DROP: chuyển sang module `preview` (cache LRU 8 entry +
+    // single-flight + tự probe duration) ⇒ lần gọi thứ 2 (effect chạy lại khi
+    // `mediaDuration` được set) trả về tức thì, KHÔNG giải mã audio lần 2.
+    preview::extract_media_preview_cached(input_path, duration_sec)
 }
 
 /// Synthesize with the local Kokoro-Vietnamese ONNX model (offline).
@@ -1001,7 +985,7 @@ pub fn synthesize_kokoro(text: &str, voice_id: &str, out_path: &Path) -> Result<
         .arg("--model-dir")
         .arg(&model_dir)
         .arg("--device")
-        .arg("cpu");
+        .arg(tts_common::device_arg());
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1104,7 +1088,7 @@ pub fn synthesize_kokoro_batch(
         .arg("--model-dir")
         .arg(&model_dir)
         .arg("--device")
-        .arg("cpu")
+        .arg(tts_common::device_arg())
         .arg("--speed")
         .arg("1.0")
         .arg("--crossfade-ms")
@@ -4207,6 +4191,21 @@ mod tests {
         let gen2 = start_new_generation();
         assert!(is_generation_cancelled(gen1), "Old generation must stay cancelled!");
         assert!(!is_generation_cancelled(gen2), "New generation must not be cancelled!");
+    }
+
+    /// BUG-H29: bấm "Dừng" job Studio xong, lần dịch / tạo phụ đề sau không được
+    /// thấy cờ huỷ cũ; run đang chạy chưa huỷ thì không bị đụng.
+    #[test]
+    fn test_clear_stale_cancel() {
+        let _gen_guard = GENERATION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let running = start_new_generation();
+        clear_stale_cancel();
+        assert!(!is_generation_cancelled(running), "Run đang chạy không bị huỷ oan");
+
+        cancel_dubbing();
+        assert!(is_dubbing_cancelled());
+        clear_stale_cancel();
+        assert!(!is_dubbing_cancelled(), "Cờ huỷ cũ phải được xoá");
     }
 
     /// BUG SRT rolling-caption: cue marker (text rong / "[ ]" / thoi luong

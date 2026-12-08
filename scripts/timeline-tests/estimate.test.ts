@@ -16,6 +16,7 @@ import {
   formatDuration,
   formatLiveProgress,
   loadRateOverrides,
+  parseCudaRtfFromNote,
   parseRtfFromNote,
   rateKey,
   resolveTranslateRate,
@@ -181,4 +182,27 @@ test("estimate: tiến độ khi chưa xong câu nào → không chia 0", () => 
   assert.equal(p.secPerUnit, 0);
   assert.equal(p.remainingSec, 0);
   assert.ok(formatLiveProgress(p).includes("0/60"));
+});
+
+test("estimate: máy CUDA dùng RTF GPU của catalog + nhãn CUDA; engine chưa đo GPU giữ CPU", () => {
+  const whisperNote = "RTF 1,22 (EN) · 1,62 (ZH) — CPU 4 luồng · 0,02 trên RTX 3090 CUDA";
+  assert.equal(parseCudaRtfFromNote(whisperNote), 0.02);
+  assert.equal(parseCudaRtfFromNote("RTF 0,16 (EN) · 0,14 (ZH) — CPU 4 luồng"), null);
+  // Không bật GPU ⇒ vẫn số CPU như cũ (máy dev AMD không đổi hành vi)
+  assert.ok(Math.abs(estimateSttSeconds(100, "whisper", {}, whisperNote, "en") - 122) < 0.001);
+  assert.ok(Math.abs(estimateSttSeconds(100, "whisper", {}, whisperNote, "en", true) - 2) < 0.001);
+  // Số đo thật của máy vẫn ưu tiên hơn catalog
+  assert.equal(estimateSttSeconds(100, "whisper", { [rateKey("stt", "whisper")]: 0.05 }, whisperNote, "en", true), 5);
+
+  const base = {
+    mediaDurationSec: 100, audioDurationSec: 80, segmentCount: 50, sttModel: "Whisper large-v3-turbo",
+    sttEngineId: "whisper", sourceLang: "en", translateModel: "MiniMax-M3.1-Flash", reasoningEffort: "low",
+    contextualTranslate: false, ttsEngine: "kokoro", overrides: {},
+  };
+  const gpu = buildEstimates({ ...base, sttRtfNote: whisperNote, sttGpu: true }).steps[0];
+  assert.equal(gpu.detail, "Whisper large-v3-turbo · CUDA");
+  assert.ok(Math.abs(gpu.seconds - 2) < 0.001);
+  const noGpuData = buildEstimates({ ...base, sttRtfNote: "RTF 0,16 (EN) — CPU 4 luồng", sttGpu: true }).steps[0];
+  assert.ok(noGpuData.detail.endsWith("· CPU"));
+  assert.ok(Math.abs(noGpuData.seconds - 16) < 0.001);
 });

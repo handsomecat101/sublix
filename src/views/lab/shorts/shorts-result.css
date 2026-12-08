@@ -1,0 +1,69 @@
+/* TSK-SHORTS-07 — tiến trình & kết quả. */
+.shorts-result-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.shorts-result-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(74, 222, 128, 0.12);
+  border: 1px solid var(--ok-br);
+  color: var(--ok-txt);
+  font-size: 22px;
+  font-weight: 800;
+  flex: none;
+}
+
+.shorts-result-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shorts-result-row {
+  display: grid;
+  grid-template-columns: 26px 1fr minmax(0, 0.9fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-card);
+}
+
+.shorts-result-number {
+  color: var(--ok-txt);
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.shorts-result-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.shorts-result-main strong {
+  font-size: 12.5px;
+  color: var(--t1);
+}
+
+.shorts-result-main span {
+  font-size: 11px;
+  color: var(--t4);
+}
+
+.shorts-result-path {
+  font-size: 10.5px;
+  color: var(--t4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}

@@ -101,6 +101,19 @@ mod tests {
         assert!((params_from_config(&cfg, 0.8).duck_level - 0.1).abs() < 1e-6);
     }
 
+    /// TSK-DUCK-UX: mức 0 (tắt hẳn) là giá trị HỢP LỆ, không bị coi là "ngoài miền" rồi rơi về 20 %.
+    #[test]
+    fn ducking_level_0_duoc_chap_nhan_va_di_het_duong_den_filter() {
+        let cfg = AppConfig { ducking_level: Some(0.0), ..AppConfig::default() };
+        let p = params_from_config(&cfg, 0.8);
+        assert_eq!(p.duck_level, 0.0);
+        let pts = envelope_for_export(&[(1.0, 2.0)], 10.0, &p);
+        assert!(pts.iter().all(|b| b.gain.is_finite() && b.gain > 0.0));
+        let db = 20.0 * super::super::ducking::gain_at(&pts, 1.5).log10();
+        assert!((db + 60.0).abs() < 1e-9, "dB={db}");
+        assert!(bgm_chain(&pts).contains("-60.000000"));
+    }
+
     #[test]
     fn tham_so_ngoai_mien_roi_ve_mac_dinh() {
         let cfg = AppConfig {

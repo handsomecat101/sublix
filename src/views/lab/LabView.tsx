@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { TemplateLibrary } from "./TemplateLibrary";
 import { LabWizard } from "./wizard/LabWizard";
+import { ShortsWizard } from "./shorts/ShortsWizard";
 import { AgentStudioView } from "./agentStudio/AgentStudioView";
 import type { PersistedTab } from "../../lib/studio/sessionStore";
 import "./lab.css";
@@ -81,6 +82,8 @@ export const LabView: React.FC<LabViewProps> = ({ onNavigateToStudio, onOpenSett
           onSelectTemplate={handleSelectTemplate}
           onOpenDraft={handleOpenDraft}
         />
+      ) : activeTemplateId === "reel-highlight" ? (
+        <ShortsWizard onBackToLibrary={handleBackToLibrary} />
       ) : (
         <LabWizard
           templateId={activeTemplateId}
