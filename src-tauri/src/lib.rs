@@ -21,6 +21,7 @@ pub mod lab;
 pub mod model_download;
 pub mod overlay;
 pub mod proc_kill;
+pub mod shorts;
 pub mod stt;
 pub mod subtitles;
 pub mod translate;
@@ -385,6 +386,8 @@ pub fn run() {
             lab::draft_commands::lab_build_draft,
             lab::draft_commands::lab_cancel_draft,
             lab::draft_commands::lab_load_draft_project,
+            shorts::commands::shorts_build,
+            shorts::commands::shorts_cancel,
             capture_test,
             transcribe_test,
             translate_test,
@@ -438,6 +441,7 @@ pub fn run() {
             dubbing_available_subs,
             dubbing_analyze,
             dubbing_preview_tts,
+            dubbing_preview_tts_batch,
             dubbing_export,
             dubbing_cancel,
             dubbing_open_output_folder,
@@ -1353,9 +1357,13 @@ async fn stt_write_srt(
 }
 
 // ---- TSK-FEAT-TTS-3ENGINES: trạng thái engine TTS, key cloud (lưu file riêng, không trả key), cài deps, chẩn đoán CUDA ----
+// TSK-TTS-FAST phần B: `engines_status` hỏi onnxruntime có CUDA không (spawn Python ~1 s
+// lần đầu) ⇒ chạy nền, không chặn vòng lặp event của WebView.
 #[tauri::command]
-fn tts_engines_status() -> serde_json::Value {
-    dubbing::tts_status::engines_status()
+async fn tts_engines_status() -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(dubbing::tts_status::engines_status)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1817,6 +1825,26 @@ async fn dubbing_preview_tts(
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         dubbing::preview_single_line(&text, &voice, rate.as_deref(), pitch.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// TSK-TTS-FAST phần A: tổng hợp giọng lồng tiếng theo LÔ.
+///
+/// Gom câu theo engine (Kokoro/VieNeu/ZeroTTS) ⇒ sidecar Python nạp model 1 lần cho
+/// cả lô thay vì 1 tiến trình/câu. Edge-TTS/cloud giữ nguyên đường từng câu.
+/// Câu lỗi không làm hỏng cả lô (mỗi câu có `ok` + `error` riêng).
+///
+/// Input : `{ items: [{ text, voice }, ...] }`
+/// Output: `{ results: [{ index, ok, audio, error }, ...] }` — đúng thứ tự `items`.
+#[tauri::command]
+async fn dubbing_preview_tts_batch(
+    items: Vec<dubbing::tts_batch::TtsBatchItem>,
+) -> Result<dubbing::tts_batch::TtsBatchResponse, String> {
+    tokio::task::spawn_blocking(move || {
+        dubbing::tts_batch::synthesize_batch(dubbing::tts_batch::TtsBatchRequest { items })
     })
     .await
     .map_err(|e| e.to_string())?

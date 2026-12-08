@@ -55,6 +55,11 @@
 | `BUG-H38` | **Thả video lần đầu vẫn phải chờ ~15 s mới có sóng âm**: `extractMediaPreview` chạy **2 lần** vì effect deps `[filePath, mediaDuration, isActive]` — lần 1 `mediaDuration=0` ⇒ không có filmstrip, `onLoadedMetadata` set duration ⇒ effect chạy lại ⇒ **giải mã audio 2 lần** | `src/views/SublixStudioView.tsx` (effect trích preview), `dubbing/preview.rs` (`extract_media_preview_cached`) | Backend tự probe duration + cache theo (path,size,mtime) ⇒ **1 lần gọi là đủ**, lần sau trả cache tức thì; duration **không** được nằm trong deps của effect | ✅ Fixed (task `TSK-PERF-DROP`) |
 | `BUG-H39` | **3 bẫy ffmpeg làm lệnh GPU fail âm thầm**: `-hwaccel_output_format cuda` ⇒ exit **-40**; `-level 3.0` với `h264_nvenc` ⇒ exit **-22**; `-hwaccel cuvid` trên AV1/WebM ⇒ exit **-40**. Lệnh fail **vẫn tạo ra file 0 byte** ⇒ WebView2 không phát được | `dubbing/preview.rs` (`build_transcode_args`, `transcode_arg_variants`) | Không dùng 3 cờ trên; **luôn** kiểm `exit==0` **AND** file tồn tại **AND** size>0; có chuỗi phương án dự phòng (GPU scale → GPU không scale → encode GPU/giải mã CPU → CPU giới hạn luồng) | ✅ Fixed (task `TSK-PERF-DROP`) |
 | `BUG-H40` | **Timer `videoWidth === 0` kích hoạt transcode OAN cho file lớn**: timer bắn sau 1200 ms kể từ `onLoadedMetadata`, nhưng khung hình đầu chưa giải mã xong ⇒ `videoWidth` vẫn = 0 ⇒ **coi như lỗi codec** dù file phát được ⇒ mất ~9 phút GPU vô ích | `src/views/SublixStudioView.tsx` (timer + `ensurePreviewTranscode`) | Chỉ coi là lỗi khi `readyState < 2` **và** `videoWidth === 0` sau **10 s**; hỏi `probe_media_info.webview2_compatible` trước khi transcode | ✅ Fixed (task `TSK-PERF-DROP`) |
+| `BUG-H41` | **2 nhóm tham số lồng tiếng chưa có UI trong Studio mới**: `attack_sec` (0,3 s) / `release_sec` (1,0 s) / `min_voice_sec` (0,15 s) chỉ sửa trong config; **chế độ tách giọng gốc Demucs** (`dubbing_mode = "vocal_isolation"`) chỉ có ở view cũ `DubbingStudioView` — `DubbingProject` do Studio gửi không đặt `dubbing_mode` nên luôn chạy `"ducking"` | `src/lib/audio/duckingEnvelope.ts`, `src-tauri/src/dubbing/ducking.rs` (`DuckingParams`), `src/views/DubbingStudioView.tsx`, `src/views/SublixStudioView.tsx` | Ngoài phạm vi `TSK-DUCK-UX`: muốn chỉnh attack/release thì thêm vào `DuckingControls`; muốn Demucs trong Studio thì phải thêm `dubbing_mode` vào lệnh xuất + control ở bước Lồng tiếng (không tự ý đổi hành vi mặc định) | 🔴 Open |
+| `BUG-H42` | **Tạo giọng Studio ỳ ạch ~14 s/câu**: mỗi câu 1 tiến trình Python (`kokoro_vi_tts.py --text`) nạp PyTorch + model ONNX 325 MB + voicepack lặp lại (323 câu = 75 phút) dù RTX 3090 | `src-tauri/src/dubbing/tts_batch*.rs`, `src/views/SublixStudioView.tsx`, `voiceBatch.ts` | Gộp lô phía backend (`dubbing_preview_tts_batch`) nạp model 1 lần/lô; frontend chia lô 25 câu (12,4 s → 1,95 s/câu, nhanh 6,4×) | ✅ Fixed (task `TSK-TTS-FAST`) |
+| `BUG-H43` | **Dịch lô chạy tuần tự từng chunk 15 câu**: gọi API LLM (MiniMax/cloud) tuần tự làm bước tạo sub bị cộng dồn độ trễ mạng (22 chunk × latency) | `src-tauri/src/translate/parallel.rs`, `translate/mod.rs` | Chia bounds và ánh xạ song song có giới hạn (`TRANSLATE_PARALLEL_CHUNKS = 4`) qua `std::thread::scope`; ghép đúng thứ tự chunk | ✅ Fixed (task `TSK-TTS-FAST`) |
+| `BUG-H44` | **Kokoro TTS viết cứng `--device cpu`** và onnxruntime hệ thống thiếu `CUDAExecutionProvider` + thiếu DLL cuDNN 9 / CUDA 12 ⇒ GPU không được tận dụng | `src-tauri/scripts/kokoro_vi_tts.py`, `src-tauri/src/dubbing/tts_common.rs`, `docs/TTS_GPU_KOKORO.md` | Đổi sang `--device auto`, kiểm tra `CUDAExecutionProvider` + fallback CPU im lặng; hướng dẫn bật CUDA qua venv riêng | ✅ Fixed (task `TSK-TTS-FAST`) |
+| `BUG-H45` | **`drawbox` dùng `t` trong biểu thức `w` không chạy đúng**: thanh tiến trình đầy ngay từ đầu, không rộng dần theo thời gian (ffmpeg 8) | `src-tauri/src/shorts/overlay.rs` | Không đặt `t` trong `w`; chia thanh thành đoạn 0,1 giây (tối đa 120), mỗi đoạn một `drawbox` rộng cố định + `enable='between(t,…)'` | ✅ Fixed (task `TSK-SHORTS-05`) |
 
 ---
 
@@ -545,3 +550,33 @@
 - **Root cause:** timer bắt đầu trong `onLoadedMetadata` và bắn sau **1200 ms**. Với file lớn, khung hình đầu tiên chưa giải mã xong ⇒ `videoWidth` vẫn = 0 ⇒ code coi như *"WebView2 không phát được codec"* ⇒ transcode toàn file.
 - **Cách sửa:** (1) chỉ coi là lỗi khi `readyState < 2` **và** `videoWidth === 0` **sau 10 s**; (2) hỏi backend `probe_media_info` ⇒ `webview2_compatible` (codec ∈ h264/avc1/vp8/vp9/av1 **và** container ∈ mp4/m4v/mov/webm) ⇒ **không** transcode; (3) gộp 2 nguồn kích hoạt (timer + `onError`) về **một** hàm có chống trùng ⇒ không bao giờ chạy 2 ffmpeg cùng lúc.
 - **Bài học:** Chromium/WebView2 hiện đại **đã phát được AV1/VP9/H.264**. Comment cũ trong code ("WebView2 không decode được VP9/AV1/HEVC") **đã lỗi thời** ⇒ đừng transcode theo giả định, hãy **probe codec + container** rồi mới quyết định.
+
+---
+
+### [BUG-H42] Tạo giọng Studio ỳ ạch ~14 s/câu do nạp Python + ONNX 325 MB mỗi câu
+- **Ngày:** 2026-11-07 | **Phát hiện bởi:** PO & coordinator (`TSK-TTS-FAST`) | **Sửa bởi:** mcode + Gemini | **Status:** ✅ Fixed
+- **File:** `src-tauri/src/dubbing/tts_batch.rs`, `tts_batch_plan.rs`, `tts_batch_run.rs`, `src/lib/studio/voiceBatch.ts`, `src/views/SublixStudioView.tsx`
+- **Triệu chứng:** Video 25 phút (323 câu) tạo giọng mất ~75 phút dù máy có RTX 3090; quan sát thấy tiến trình Python nạp rồi tắt liên tục.
+- **Root cause:** Studio gọi `sublix.dubbingPreviewTts(text, voice)` theo vòng `for` từng câu. Mỗi câu Rust gọi 1 lệnh CLI Python riêng, nạp lại PyTorch và mô hình ONNX 325 MB.
+- **Cách sửa:** Thêm lệnh Tauri `dubbing_preview_tts_batch` gom theo engine nạp model 1 lần/lô; frontend chia lô 25 câu/lô (`VOICE_BATCH_SIZE = 25`), cập nhật tiến độ theo từng câu và hỗ trợ Dừng giữa chừng. Đo thực tế: **12,4 s → 1,95 s/câu (nhanh 6,37×)**.
+- **Bài học:** Các model AI có chi phí nạp bộ nhớ lớn (ONNX, PyTorch) tuyệt đối không được spawn CLI theo từng đơn vị nhỏ; phải thiết kế API gom lô nạp model 1 lần.
+
+---
+
+### [BUG-H43] Dịch lô chạy tuần tự từng chunk 15 câu gây cộng dồn độ trễ mạng
+- **Ngày:** 2026-11-07 | **Phát hiện bởi:** coordinator (`TSK-TTS-FAST`) | **Sửa bởi:** mcode + Gemini | **Status:** ✅ Fixed
+- **File:** `src-tauri/src/translate/parallel.rs`, `src-tauri/src/translate/mod.rs`
+- **Triệu chứng:** Bước tạo phụ đề dịch qua Cloud API (MiniMax) bị chậm do gửi tuần tự từng chunk 15 câu (22 chunk × roundtrip).
+- **Root cause:** `translate_batch_with_config` lặp tuần tự từng chunk 15 câu.
+- **Cách sửa:** Tách `translate_chunk_for_provider`, dùng `std::thread::scope` với giới hạn `TRANSLATE_PARALLEL_CHUNKS = 4` để gửi song song các chunk, sau đó ghép lại đúng thứ tự gốc qua `assemble_ordered`.
+- **Bài học:** Xử lý I/O mạng độc lập giữa các chunk nên cho phép song song có chặn trên (bounded parallelism) để giảm latency tổng thể mà không làm tràn rate limit.
+
+---
+
+### [BUG-H44] Kokoro TTS viết cứng `--device cpu` và thiếu CUDAExecutionProvider
+- **Ngày:** 2026-11-07 | **Phát hiện bởi:** coordinator (`TSK-TTS-FAST`) | **Sửa bởi:** mcode + Gemini | **Status:** ✅ Fixed
+- **File:** `src-tauri/scripts/kokoro_vi_tts.py`, `src-tauri/src/dubbing/tts_common.rs`, `docs/TTS_GPU_KOKORO.md`
+- **Triệu chứng:** Người dùng chọn cấu hình GPU nhưng Kokoro TTS vẫn chạy thuần CPU, GPU 0%.
+- **Root cause:** `synthesize_kokoro*` trong Rust truyền cứng `--device cpu`; Python hệ thống cài `onnxruntime` bản CPU; khi thử venv `onnxruntime-gpu` thì thiếu DLL `cudnn64_9.dll` và `cublas64_12.dll`.
+- **Cách sửa:** Đổi sang `--device auto`, bổ sung cơ chế kiểm tra `CUDAExecutionProvider` và fallback CPU im lặng nếu CUDA lỗi; viết tài liệu `docs/TTS_GPU_KOKORO.md` hướng dẫn thiết lập venv GPU cho Kokoro.
+- **Bài học:** Các script sidecar AI cần hỗ trợ `auto` device với fallback an toàn thay vì hardcode `cpu` hoặc crash khi môi trường thiếu DLL GPU.

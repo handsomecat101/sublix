@@ -72,6 +72,14 @@
       "params": { "duck_level": 1.0 },
       "voice": [[10, 12], [30, 35]],
       "expected": [[0, 1.0]]
+    },
+    {
+      "name": "11 duck_level = 0: tat han, san -60 dB (0.001), khong NaN/Infinity",
+      "duration": 10,
+      "params": { "duck_level": 0 },
+      "voice": [[2, 3]],
+      "expected": [[0, 1.0], [1.7, 1.0], [2, 0.001], [3, 0.001], [4, 1.0]],
+      "gain_checks": [[2.5, 0.001], [3, 0.001]]
     }
   ]
 }

@@ -12,6 +12,10 @@ pub fn engines_status() -> Value {
     let (vm, vd) = (tts_vieneu::model_present(), tts_vieneu::deps_ready());
     let (zm, zd) = (tts_zerotts::model_present(), tts_zerotts::deps_ready());
     let (gk, fk) = (tts_cloud::has_key("google"), tts_cloud::has_key("fptai"));
+    // TSK-TTS-FAST phần B: device ONNX thật của máy (Kokoro chạy ONNX ⇒ CUDA được
+    // khi `onnxruntime` đã cài bản GPU; bản CPU-only thì "auto" rơi về CPU).
+    let device_pref = tts_common::device_arg();
+    let ort_cuda = tts_common::onnxruntime_has_cuda();
     let offline_hint = |m: bool, d: bool| {
         if !m {
             "Chưa tải model — vào trung tâm tải model"
@@ -22,9 +26,12 @@ pub fn engines_status() -> Value {
         }
     };
     json!({
-        "device_preference": tts_common::device_arg(),
+        "device_preference": device_pref,
+        "onnxruntime_has_cuda": ort_cuda,
+        "onnxruntime_device_effective": if ort_cuda && device_pref != "cpu" { "cuda" } else { "cpu" },
         "engines": [
             {"id": "kokoro", "prefix": "kokoro:", "kind": "offline", "model_id": "kokoro-vi", "installed": kokoro, "ready": kokoro,
+             "device_preference": device_pref, "onnxruntime_has_cuda": ort_cuda,
              "hint": if kokoro { "" } else { "Chưa tải model — vào trung tâm tải model" }},
             {"id": "vieneu", "prefix": "vietneu:", "kind": "offline", "model_id": tts_vieneu::MODEL_ID, "installed": vm, "deps": vd,
              "ready": vm && vd, "fallback": "kokoro", "clone": true, "hint": offline_hint(vm, vd)},
@@ -62,6 +69,7 @@ pub fn diagnose(engine: &str) -> Result<Value> {
     let mut v = tts_common::run_info(&script, &dir, "--diagnose")?;
     v["nvidia_gpu"] = json!(tts_common::has_nvidia_gpu());
     v["device_preference"] = json!(tts_common::device_arg());
+    v["onnxruntime_has_cuda"] = json!(tts_common::onnxruntime_has_cuda());
     Ok(v)
 }
 

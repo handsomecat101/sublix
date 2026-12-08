@@ -41,6 +41,8 @@ import { mergeConfig } from "./settings/configMerge";
 import { version as APP_VERSION_PKG } from "../../package.json";
 // R2-3: panel quy trình 5 bước (tách riêng để file này không phình thêm).
 import StudioPipelinePanel from "./studio/StudioPipelinePanel";
+// [TSK-DUCK-UX] 2 thanh trượt + nấc hạ nhanh dùng chung với bước "Lồng tiếng".
+import DuckingControls from "./studio/DuckingControls";
 import MasterTopbar from "./MasterTopbar";
 // TSK-STUDIO-MODEL-PICKER: gọi 2 lệnh backend `translate_options_get/set`.
 // Dùng wrapper CỤC BỘ trong src/views/studio/ (không sửa src/lib/tauri.ts — file đó
@@ -158,6 +160,12 @@ import { isForeignRun } from "../lib/studio/runRouting";
 import { saveSessionTab, type PersistedTab } from "../lib/studio/sessionStore";
 // [TSK-TABS-3.5] Chặn kết quả của video cũ ghi đè video mới (logic thuần, test được).
 import { projectDisplayName, staleProjectNotice } from "../lib/studio/resultGuard";
+// [TSK-TTS-FAST] Chia lô 20–30 câu = 1 lệnh IPC cho TTS (logic thuần, test được).
+import {
+  chunkForBatch,
+  mergeBatchResults,
+  VOICE_BATCH_SIZE,
+} from "../lib/studio/voiceBatch";
 // [TSK-V014-WIRE-STUDIO] Kiểu phụ đề (Bình thường / Nhảy chữ) + làm mờ phụ đề cứng.
 import { SubStyleCard } from "./studio/v014/SubStyleCard";
 import { HardsubCard } from "./studio/v014/HardsubCard";
@@ -2064,6 +2072,35 @@ export default function SublixStudioView({
   const voicePreviewTokenRef = useRef<number>(0);
   const pendingDuckPatchRef = useRef<Record<string, number>>({});
   const duckSaveTimerRef = useRef<number | null>(null);
+
+  /** Ghi các field ducking đang chờ xuống config (một lượt; debounce + trước khi xuất đều dùng). */
+  const persistDuckPatch = async (patch: Record<string, number>) => {
+    try {
+      const latest = (await sublix.getConfig()) as unknown as Record<string, unknown>;
+      await sublix.saveConfig(mergeConfig({ latest, patch }) as unknown as AppConfig);
+    } catch (err) {
+      showToast(`⚠️ Không lưu được tham số hạ tiếng nền: ${String(err)}`);
+    } finally {
+      // Chỉ xoá các field vừa lưu — nếu người dùng kéo tiếp trong lúc lưu thì giữ lại để lượt sau lưu.
+      const rest = { ...pendingDuckPatchRef.current };
+      for (const [k, v] of Object.entries(patch)) if (rest[k] === v) delete rest[k];
+      pendingDuckPatchRef.current = rest;
+    }
+  };
+
+  /**
+   * Xuất video đọc config Ở BACKEND lúc xuất (DUCKING_SPEC §6) — nếu người dùng kéo thanh rồi bấm
+   * xuất trong 400 ms debounce, lần xuất sẽ dùng mức CŨ. Ghi ngay các field đang chờ trước khi xuất.
+   */
+  const flushDuckConfig = async () => {
+    if (duckSaveTimerRef.current !== null) {
+      window.clearTimeout(duckSaveTimerRef.current);
+      duckSaveTimerRef.current = null;
+    }
+    const patch = { ...pendingDuckPatchRef.current };
+    if (Object.keys(patch).length === 0) return;
+    await persistDuckPatch(patch);
+  };
   // Mức volume NGƯỜI DÙNG chọn (chưa nhân gain ducking) và giá trị rAF ghi gần nhất — để phân biệt
   // sự kiện volumechange do ta ghi với do người dùng kéo thanh âm lượng.
   const userVolumeRef = useRef<number>(1);
@@ -5435,72 +5472,121 @@ export default function SublixStudioView({
       let skippedCount = 0;
       let ttsFailedCount = 0;
 
-      for (let i = 0; i < total; i++) {
-        // Đã bị Dừng (job huỷ lúc đang chạy) ⇒ thôi tạo tiếp, nhả slot sớm.
-        if (runId && abortedRunsRef.current.has(runId)) break;
-        const seg = targetSegs[i];
-        // Câu dịch lỗi → KHÔNG tạo lồng tiếng (tránh đọc nhãn lỗi hoặc đọc nhầm
-        // text gốc cho một câu chưa có bản dịch).
+      // [TSK-TTS-FAST] Chia câu thành LÔ 20–30 câu ⇒ 1 lệnh IPC / lô (backend nạp
+      // model ONNX 1 lần cho cả lô, thay vì mở tiến trình Python cho TỪNG câu).
+      // Câu dịch lỗi vẫn bị bỏ qua (không đọc nhãn lỗi ra loa) và được đếm skippedCount.
+      const ttsTargets: Array<{ seg: SubtitleItem; index: number }> = [];
+      targetSegs.forEach((seg, segIndex) => {
         if (seg.translateFailed) {
           console.warn(`Bỏ qua TTS cho câu ${seg.id} (dịch lỗi)`);
           skippedCount++;
-          continue;
+          return;
         }
-        const pct = Math.round(((i + 1) / total) * 95);
-        setTimelineProgress(pct);
-        setAnalyzeProgress(pct);
-        const lMsg = `Tổng hợp giọng câu ${i + 1}/${total}...`;
-        setTimelineProcessMessage(lMsg);
-        setAnalyzeMessage(lMsg);
+        ttsTargets.push({ seg, index: segIndex });
+      });
 
-        notifyTaskUpdate({
-          status: "running",
-          stage: lMsg,
-          detail: `${i + 1}/${total} câu thoại`,
-          percent: pct,
-        });
+      const batches = chunkForBatch(ttsTargets, VOICE_BATCH_SIZE);
 
-        // speakersRef (không phải `speakers`): khi chạy nối tiếp sau bóc tách, closure cũ còn giữ roster TRƯỚC khi phân vai
-        const spk = speakersRef.current.find((s) => s.id === seg.speakerId);
-        const voice = spk?.voice || defaultVoiceForEngine(selectedTtsEngine, "male");
-        // R32: LƯU clip tiếng lồng thật + đo độ dài thật (trước đây vứt kết quả, chỉ giơ cờ hasAudio)
-        let clipDataUri: string | undefined;
+      for (const batch of batches) {
+        // Đã bị Dừng (job huỷ lúc đang chạy) ⇒ thôi tạo tiếp, nhả slot sớm.
+        // Kiểm TRƯỚC mỗi lô để nút "Dừng" có hiệu lực giữa các lô (không phải đợi hết lô).
+        if (runId && abortedRunsRef.current.has(runId)) break;
+
+        const items = batch.map(({ seg }) => ({
+          text: seg.translated,
+          // speakersRef (không phải `speakers`): khi chạy nối tiếp sau bóc tách, closure cũ còn giữ roster TRƯỚC khi phân vai
+          voice:
+            speakersRef.current.find((s) => s.id === seg.speakerId)?.voice ||
+            defaultVoiceForEngine(selectedTtsEngine, "male"),
+        }));
+
+        const firstIdx = batch[0].index;
+        const lastIdx = batch[batch.length - 1].index;
+        const batchMsg = `Tổng hợp giọng câu ${firstIdx + 1}-${lastIdx + 1}/${total}...`;
+        // Nhảy thanh tiến độ tới đầu lô (để UI không "đứng" suốt lệnh IPC của lô),
+        // rồi trong vòng lô sẽ tinh chỉnh tiến độ theo TỪNG câu.
+        const batchPct = Math.round(((firstIdx + 1) / total) * 95);
+        setTimelineProgress(batchPct);
+        setAnalyzeProgress(batchPct);
+        setTimelineProcessMessage(batchMsg);
+        setAnalyzeMessage(batchMsg);
+
+        let batchResults: Array<{
+          index: number;
+          ok: boolean;
+          audio: string | null;
+          error: string | null;
+        }> = [];
         try {
-          clipDataUri = await sublix.dubbingPreviewTts(seg.translated, voice);
-        } catch (ttsErr) {
+          const resp = await sublix.dubbingPreviewTtsBatch(items);
+          batchResults = Array.isArray(resp?.results) ? resp.results : [];
+        } catch (batchErr) {
           // Không nuốt im lặng: ghi log + đếm để báo ở toast cuối
-          console.warn(`TTS câu #${seg.id} thất bại:`, ttsErr);
+          console.warn(`TTS lô câu ${firstIdx + 1}-${lastIdx + 1} thất bại:`, batchErr);
         }
-        if (!clipDataUri) {
-          // Lỗi TTS: GIỮ NGUYÊN tiếng cũ của câu (không xóa mất khi "tạo lại" vùng)
-          ttsFailedCount++;
-          continue;
+
+        // Ghép kết quả theo `index` (KHÔNG tin thứ tự mảng trả về).
+        if (batchResults.length !== batch.length) {
+          console.warn(
+            `TTS lô câu ${firstIdx + 1}-${lastIdx + 1}: backend trả ${batchResults.length}/${batch.length} kết quả`,
+          );
         }
-        okCount++;
-        let clipDur: number | undefined;
-        if (clipDataUri) {
-          clipDur = await new Promise<number | undefined>((resolve) => {
-            const probe = new Audio();
-            const done = (v?: number) => resolve(v);
-            probe.preload = "metadata";
-            probe.onloadedmetadata = () =>
-              done(Number.isFinite(probe.duration) ? probe.duration : undefined);
-            probe.onerror = () => done(undefined);
-            setTimeout(() => done(undefined), 4000);
-            probe.src = clipDataUri!;
+        const merged = mergeBatchResults(batchResults, batch.length);
+
+        for (let k = 0; k < batch.length; k++) {
+          // Bị Dừng giữa lô ⇒ ngừng áp kết quả (phần đã áp giữ lại, vòng ngoài thoát ở
+          // check lô kế tiếp nên không báo "hoàn tất").
+          if (runId && abortedRunsRef.current.has(runId)) break;
+          const { seg, index } = batch[k];
+          const res = merged[k];
+          // R32: LƯU clip tiếng lồng thật + đo độ dài thật (trước đây vứt kết quả, chỉ giơ cờ hasAudio)
+          const pct = Math.round(((index + 1) / total) * 95);
+          setTimelineProgress(pct);
+          setAnalyzeProgress(pct);
+          const lMsg = `Tổng hợp giọng câu ${index + 1}/${total}...`;
+          setTimelineProcessMessage(lMsg);
+          setAnalyzeMessage(lMsg);
+
+          notifyTaskUpdate({
+            status: "running",
+            stage: lMsg,
+            detail: `${index + 1}/${total} câu thoại`,
+            percent: pct,
           });
+
+          const clipDataUri = res.ok ? res.audio : null;
+          if (!clipDataUri) {
+            // Lỗi TTS: GIỮ NGUYÊN tiếng cũ của câu (không xóa mất khi "tạo lại" vùng)
+            if (res.error) console.warn(`TTS câu #${seg.id} thất bại: ${res.error}`);
+            ttsFailedCount++;
+            continue;
+          }
+          okCount++;
+          let clipDur: number | undefined;
+          if (clipDataUri) {
+            clipDur = await new Promise<number | undefined>((resolve) => {
+              const probe = new Audio();
+              const done = (v?: number) => resolve(v);
+              probe.preload = "metadata";
+              probe.onloadedmetadata = () =>
+                done(Number.isFinite(probe.duration) ? probe.duration : undefined);
+              probe.onerror = () => done(undefined);
+              setTimeout(() => done(undefined), 4000);
+              probe.src = clipDataUri!;
+            });
+          }
+
+          // [TSK-TABS-3.5] Video đã đổi ⇒ bỏ clip TTS vừa tạo (không ghi vào video mới).
+          if (!guardProject(startedPath)) return;
+
+          setSegments((prev) =>
+            prev.map((s) =>
+              s.id === seg.id
+                ? { ...s, hasAudio: !!clipDataUri, audioUrl: clipDataUri, audioDuration: clipDur }
+                : s
+            )
+          );
         }
-
-        // [TSK-TABS-3.5] Video đã đổi ⇒ bỏ clip TTS vừa tạo (không ghi vào video mới).
-        if (!guardProject(startedPath)) return;
-
-        setSegments((prev) =>
-          prev.map((s) =>
-            s.id === seg.id
-              ? { ...s, hasAudio: !!clipDataUri, audioUrl: clipDataUri, audioDuration: clipDur }
-              : s
-          )
-        );
       }
 
       // Dừng giữa chừng: giữ phần đã tạo, KHÔNG báo "hoàn tất".
@@ -6675,6 +6761,8 @@ export default function SublixStudioView({
       showToast("⚠️ Vui lòng mở hoặc kéo thả video trước khi xuất");
       return;
     }
+    // [TSK-DUCK-UX] Backend đọc config lúc xuất ⇒ ghi ngay mức hạ vừa kéo ở hộp thoại (nếu còn trong debounce).
+    await flushDuckConfig();
     // [TSK-TABS-P2] Id lượt chạy của slot — lọc sự kiện + gửi xuống backend.
     const runId = slotRunIdRef.current ?? undefined;
     setShowExportModal(false);
@@ -7679,20 +7767,7 @@ export default function SublixStudioView({
     if (duckSaveTimerRef.current !== null) window.clearTimeout(duckSaveTimerRef.current);
     duckSaveTimerRef.current = window.setTimeout(() => {
       duckSaveTimerRef.current = null;
-      const patch = pendingDuckPatchRef.current;
-      void (async () => {
-        try {
-          const latest = (await sublix.getConfig()) as unknown as Record<string, unknown>;
-          await sublix.saveConfig(mergeConfig({ latest, patch }) as unknown as AppConfig);
-        } catch (err) {
-          showToast(`⚠️ Không lưu được tham số hạ tiếng nền: ${String(err)}`);
-        } finally {
-          // Chỉ xoá các field vừa lưu — nếu người dùng kéo tiếp trong lúc lưu thì giữ lại để lượt sau lưu.
-          const rest = { ...pendingDuckPatchRef.current };
-          for (const [k, v] of Object.entries(patch)) if (rest[k] === v) delete rest[k];
-          pendingDuckPatchRef.current = rest;
-        }
-      })();
+      void persistDuckPatch({ ...pendingDuckPatchRef.current });
     }, 400);
   };
 
@@ -10352,7 +10427,7 @@ export default function SublixStudioView({
                       <strong>Trộn 1 đường tiếng (Mixed / Ducking)</strong>
                     </div>
                     <p className="studio-export-option-desc">
-                      Hòa trộn tiếng gốc và giọng thuyết minh AI thành 1 track duy nhất (tự động giảm nhỏ nhạc nền khi có lời nói). Thích hợp đăng lên Facebook, YouTube, TikTok.
+                      Hòa trộn tiếng gốc và giọng thuyết minh AI thành 1 track duy nhất (tự động giảm nhỏ nhạc nền khi có lời nói — chỉnh được ngay bên dưới). Thích hợp đăng lên Facebook, YouTube, TikTok.
                     </p>
                   </div>
 
@@ -10376,6 +10451,28 @@ export default function SublixStudioView({
                     </p>
                   </div>
                 </div>
+
+                {/* [TSK-DUCK-UX] Chỉnh mức hạ NGAY tại hộp thoại xuất — dùng CHUNG state
+                    `duckParams` + `handleSetDuckingField` với bước "Lồng tiếng", không có state thứ 2. */}
+                {exportAudioMode === "mixed" ? (
+                  <div className="studio-export-ducking">
+                    <DuckingControls
+                      variant="export"
+                      title="Mức hạ tiếng gốc khi có thoại"
+                      hint="áp dụng cho lần xuất này"
+                      level={duckParams.duckLevel}
+                      bridgeSec={duckParams.bridgeGapSec}
+                      onLevelChange={(value) => handleSetDuckingField("ducking_level", value)}
+                      onBridgeChange={(value) => handleSetDuckingField("ducking_bridge_sec", value)}
+                    />
+                  </div>
+                ) : (
+                  <div className="studio-export-ducking-note">
+                    {exportAudioMode === "multitrack"
+                      ? "Track 1 giữ nguyên tiếng gốc; mức hạ chỉ áp cho Track 2 (đường trộn AI). Muốn bản 1 đường đã hạ? Chọn 'Trộn 1 đường tiếng'."
+                      : "Chỉ giữ tiếng gốc — mức hạ chỉ áp cho 'Trộn 1 đường tiếng'."}
+                  </div>
+                )}
               </div>
 
               {/* PHẦN 2: PHỤ ĐỀ (SUBTITLES) */}

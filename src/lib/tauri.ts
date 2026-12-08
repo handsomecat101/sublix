@@ -804,6 +804,24 @@ export const sublix = {
     return await invoke<string>("dubbing_preview_tts", { text, voice, rate, pitch });
   },
 
+  /**
+   * [TSK-TTS-FAST] TTS theo LÔ (20–30 câu / 1 lệnh IPC).
+   *
+   * Vì sao: gọi `dubbing_preview_tts` **1 câu = 1 lệnh** ⇒ mỗi câu mở tiến trình
+   * Python nạp lại model ONNX (~325 MB) ⇒ ~14 s/câu. Gộp lô ⇒ backend nạp model
+   * 1 lần cho cả lô.
+   *
+   * `index` trong `results` = vị trí của câu trong mảng `items` **đã gửi**.
+   * Câu lỗi: `ok=false`, `audio=null`, `error="…"` (frontend giữ nguyên tiếng cũ).
+   */
+  async dubbingPreviewTtsBatch(
+    items: Array<{ text: string; voice: string }>,
+  ): Promise<{
+    results: Array<{ index: number; ok: boolean; audio: string | null; error: string | null }>;
+  }> {
+    return await invoke("dubbing_preview_tts_batch", { items });
+  },
+
   async dubbingExport(
     project: DubbingProject,
     outputPath?: string,
@@ -1835,6 +1853,97 @@ export async function downloaderDownloadsDir(): Promise<string> {
 
 export async function downloaderFileMeta(path: string): Promise<FileMeta | null> {
   return invoke<FileMeta | null>("downloader_file_meta", { path });
+}
+
+// ---- TSK-SHORTS-06: lệnh engine Shorts ----
+
+export interface ShortsClipWindow {
+  sourceIdx: number;
+  start: number;
+  end: number;
+  score: number;
+  cutsceneScore: number;
+  dialogueRatio: number;
+  cutCount: number;
+  silenceRatio: number;
+  reasons: string[];
+}
+
+export interface ShortsCanvasInput {
+  mode: "blur" | "crop" | "split";
+  focusX: number;
+  focusY: number;
+}
+
+export interface ShortsCaptionInput {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface ShortsBuildRequest {
+  source: string;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  windows: ShortsClipWindow[];
+  outputDir: string;
+  workDir?: string | null;
+  canvas: ShortsCanvasInput;
+  captions: ShortsCaptionInput[];
+  captionPreset: string;
+  hookText: string;
+  showProgress: boolean;
+  renderPreset?: string | null;
+}
+
+export async function shortsBuild(request: ShortsBuildRequest): Promise<string> {
+  return invoke<string>("shorts_build", { request });
+}
+
+export async function shortsCancel(runId: string): Promise<void> {
+  return invoke("shorts_cancel", { runId });
+}
+
+export interface ShortsProgressEvent {
+  runId: string;
+  stage: string;
+  percent: number;
+  message: string;
+}
+
+export interface ShortsDoneEvent {
+  runId: string;
+  manifestPath: string;
+  clips: number;
+}
+
+export interface ShortsErrorEvent {
+  runId: string;
+  message: string;
+}
+
+/** Nghe `shorts:progress` — trả hàm gỡ nghe. */
+export async function onShortsProgress(
+  handler: (event: ShortsProgressEvent) => void,
+): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<ShortsProgressEvent>("shorts:progress", (e) => handler(e.payload));
+}
+
+/** Nghe `shorts:done` — trả hàm gỡ nghe. */
+export async function onShortsDone(
+  handler: (event: ShortsDoneEvent) => void,
+): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<ShortsDoneEvent>("shorts:done", (e) => handler(e.payload));
+}
+
+/** Nghe `shorts:error` — trả hàm gỡ nghe. */
+export async function onShortsError(
+  handler: (event: ShortsErrorEvent) => void,
+): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<ShortsErrorEvent>("shorts:error", (e) => handler(e.payload));
 }
 
 

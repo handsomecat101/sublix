@@ -1,0 +1,431 @@
+diff --git a/.gitignore b/.gitignore
+index 4f52062..a8a20c2 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -11,7 +11,7 @@ pnpm-debug.log*
+ 
+ # Tauri / Rust
+ src-tauri/target/
+-src-tauri/Cargo.lock
++# src-tauri/Cargo.lock — BUG-H25: app phải commit lockfile, không thì mỗi máy tự resolve phiên bản Tauri khác
+ src-tauri/gen/
+ src-tauri/WixTools/
+ 
+diff --git a/agent-team/AGENT_CHAT.md b/agent-team/AGENT_CHAT.md
+index 2af3504..31bb33a 100644
+--- a/agent-team/AGENT_CHAT.md
++++ b/agent-team/AGENT_CHAT.md
+@@ -9,6 +9,15 @@
+ 
+ ## 📌 Tin Nhắn Bàn Giao Gần Nhất (Mới nhất ở trên)
+ 
++### 2026-10-30 - Claude Code (leader, máy PC nhà RTX 3090) -> @Team
++- **Loại:** `@done` — PO chốt **fork là bản chuẩn**: `sublix` fast-forward lên `3091570` (v0.15.0) = `origin/master`; việc dở cũ trùng `432f1ce` (vẫn có `git stash`).
++- **Rà trên 3090:** chạy thật clip 45 s qua IPC — Whisper **CUDA** ✅, Sherpa diarize + MiniMax ✅, Kokoro/Edge TTS ✅, xuất MP4 (2 audio + sub, đúng 45 s) ✅ trong 38 s.
++- **Đã fix** `BUG-H25` (bỏ ignore `Cargo.lock`, dùng lock của máy dev → Tauri 2.12) · `BUG-H26` topbar chồng chữ 1280px · `BUG-H27` ước tính STT ghi cứng CPU · `BUG-H28` dịch lô gửi câu rỗng.
++- Kiểm chứng: `node --test scripts/*-tests/*.test.*` 482/482 · `cargo test --lib` 611/611 · `tsc` 0 lỗi. Lưu ý: Node 24 không nhận `node --test <thư-mục>/` — phải truyền glob file.
++- Chưa commit — chờ PO duyệt.
++
++---
++
+ ### 2026-10-30 00:40 - Claude Code (điều phối) -> @Team / agent máy PC nhà (RTX 3090)
+ - **Loại:** `@handoff` — đã push `master` (v0.14 + v0.15 Khám phá + Xưởng AI thử nghiệm). Xưởng AI **⏸️ tạm dừng** (PO: chốt quy trình bằng team nội dung trước — `docs/XUONG_AI_PLAN.md` đầu file, `docs/RECAP_WORKFLOW.md`).
+ - **Việc ở PC nhà:** cho app chạy chuẩn trên máy đó. Sau `git pull`: `npm install`, build lại Rust (`cargo build`), đặt lại model + nhà cung cấp dịch/TTS trong Cài đặt (không nằm trong git). Nhánh **CUDA/Whisper GPU chưa từng kiểm** trên máy dev (không NVIDIA) ⇒ nghi đầu tiên.
+@@ -74,11 +83,3 @@
+ - **Cần điều phối:** (1) `npx tsc --noEmit` đang **đỏ 5 lỗi** ở `src/views/lab/` — của worker Xưởng AI, **không phải** task này (file này không có lỗi nào). (2) Chưa commit (chờ PO). (3) Provider `local`/llama-server không có prompt tùy chỉnh ⇒ dịch dự phòng kém chính xác hơn; nên bật provider MiniMax/Ollama cho tính năng này.
+ 
+ ---
+-
+-### 2026-10-29 00:05 - Antigravity (Gemini Flash, worker) -> @Leader / @Team / @jimmyvu
+-- **Loại:** `@done` — Hoàn thành `TSK-LAB-U1A`: dựng toàn bộ giao diện tab Xưởng AI theo thiết kế Opus (§4.14).
+-- **Thành phần:** 19 component tại `src/views/lab/**` (thư viện mẫu, trình hướng dẫn 4 bước: nguồn, phân tích AI 5 giai đoạn, biên tập lời bình, xem trước bản dựng); tích hợp mock API `labApi.ts` có thanh tiến trình và huỷ `AbortSignal`.
+-- **Topbar & Trải nghiệm:** Thêm tab "Xưởng AI" kèm nhãn nổi bật "Thử nghiệm" sau "Tải video" trên `MasterTopbar` (cả SettingsView & SublixStudioView); hỗ trợ phím tắt số 1-4, `Ctrl+Enter` sửa nhanh câu.
+-- **Kiểm chứng:** `node --test scripts/lab-tests/` **14/14 PASS** (bắt đúng 6 luật R1-R6 kịch bản recap, đếm âm tiết tiếng Việt) · `npx tsc --noEmit` **0 lỗi** · `npx vite build` **OK** (2.98s, 0 lỗi).
+-
+----
+diff --git a/agent-team/ARCHIVE/AGENT_CHAT_ARCHIVE.md b/agent-team/ARCHIVE/AGENT_CHAT_ARCHIVE.md
+index 90e69ec..ae72b81 100644
+--- a/agent-team/ARCHIVE/AGENT_CHAT_ARCHIVE.md
++++ b/agent-team/ARCHIVE/AGENT_CHAT_ARCHIVE.md
+@@ -993,3 +993,13 @@
+ - **Điểm chưa chắc (cần điều phối kiểm app thật):** (1) "🎬 Tải & mở Studio" dùng cầu `onNavigateToStudio` sẵn có ⇒ **có chuyển tab Studio**; §4.13 muốn "không tự nhảy màn hình" — cần thêm prop mới ở `SettingsView` (ngoài phạm vi sửa của task này). (2) Ảnh `hdslb.com` đã thử `referrerPolicy="no-referrer"` + ô dự phòng, **cần xem thật** trong app. (3) YouTube nấc A chỉ tìm kiếm, danh sách "Đang hot" hiện 🔒 (chưa có API key).
+ 
+ ---
++
++---
++
++### 2026-10-29 00:05 - Antigravity (Gemini Flash, worker) -> @Leader / @Team / @jimmyvu
++- **Loại:** `@done` — Hoàn thành `TSK-LAB-U1A`: dựng toàn bộ giao diện tab Xưởng AI theo thiết kế Opus (§4.14).
++- **Thành phần:** 19 component tại `src/views/lab/**` (thư viện mẫu, trình hướng dẫn 4 bước: nguồn, phân tích AI 5 giai đoạn, biên tập lời bình, xem trước bản dựng); tích hợp mock API `labApi.ts` có thanh tiến trình và huỷ `AbortSignal`.
++- **Topbar & Trải nghiệm:** Thêm tab "Xưởng AI" kèm nhãn nổi bật "Thử nghiệm" sau "Tải video" trên `MasterTopbar` (cả SettingsView & SublixStudioView); hỗ trợ phím tắt số 1-4, `Ctrl+Enter` sửa nhanh câu.
++- **Kiểm chứng:** `node --test scripts/lab-tests/` **14/14 PASS** (bắt đúng 6 luật R1-R6 kịch bản recap, đếm âm tiết tiếng Việt) · `npx tsc --noEmit` **0 lỗi** · `npx vite build` **OK** (2.98s, 0 lỗi).
++
++---
+diff --git a/agent-team/ISSUE_LOG.md b/agent-team/ISSUE_LOG.md
+index 535d426..cf5cac2 100644
+--- a/agent-team/ISSUE_LOG.md
++++ b/agent-team/ISSUE_LOG.md
+@@ -39,6 +39,12 @@
+ | `BUG-H23` | **`glossary_suggest` lỗi parse khi LLM trả thuật ngữ dạng chuỗi**: *"JSON không hợp lệ: invalid type: string \"Dark Templar\", expected struct GlossaryTerm"* ⇒ **mất trọn kết quả gợi ý** (mất cả phần xưng hô đã parse được) vì model local (`qwen2.5:3b`) hay trả khối thuật ngữ theo **định dạng cũ** (`"gốc => dịch"`) thay vì object `{goc,dich}` | `src-tauri/src/translate/glossary_parse.rs` (mới) + `contextual.rs::parse_reference` (gọi parser khoan dung) | **Parse từng phần, đừng parse cả cục**: mỗi phần tử `thuat_ngu`/`xung_ho` nhận **object HOẶC chuỗi** (`→`, `=>`, `->`, `=`, `:`); phần tử hỏng ⇒ **bỏ qua + `tracing::warn!`**, **một phần hỏng không được làm hỏng phần khác**; chỉ `Err` khi JSON hỏng hẳn hoặc không lấy được gì | ✅ Fixed (task `TSK-FIX-BUG-H23`) |
+ | `BUG-H24` | **FFmpeg từ chối biểu thức `volume=` cộng phẳng > ~100 số hạng** (`Missing ')' or too many args in 'pow(10,…'` dù ngoặc đủ) — test 2–3 khối vẫn qua nên lọt | `src-tauri/src/dubbing/ducking.rs` (`ffmpeg_volume_filter`) | Biểu thức dài phải gom thành CÂY cân bằng (`sum_tree`, ≤ 16 số hạng/nút); luôn thử ≥ 300 khối trên ffmpeg thật | ✅ Fixed (task `TSK-FEAT-SMART-DUCKING` P2) |
+ | `BUG-R2-8-01` | **React key trùng `dubbing_active`** → cảnh báo *"Encountered two children with the same key, 'dubbing_active'"*; lịch sử tiến trình lưu **4 mục cùng 1 id** | `src/views/SettingsView.tsx` (`saveToProcessHistory:277-288`, id cứng `:298`/`:623`) · `src/views/SublixStudioView.tsx:792` · `src/views/ProcessCenterView.tsx:436` | Id task phải **unique theo lần chạy** (`dubbing_active_${startedAt}`) **hoặc** `saveToProcessHistory` khử trùng **theo id** bất kể mốc thời gian — cửa sổ dedupe 3 s là không đủ | ✅ Fixed (task `TSK-FIX-BUG-R2-8-01`: id lần chạy `dubbing_<ts>_<rand>` + `dedupeHistoryIds` khi đọc + `upsertHistoryItem` khi lưu) |
++| `BUG-H25` | **Chạy thẳng sang máy khác lỗi lệch phiên bản Tauri** (`tauri 2.11.5` vs `@tauri-apps/api 2.12.4` → `Found version mismatched Tauri packages`, `tauri build` dừng) | `.gitignore`, `src-tauri/Cargo.lock` | `Cargo.lock` của APP phải commit — bỏ ignore; máy mới không tự resolve phiên bản crate khác máy dev | ✅ Fixed (2026-10-30) |
++| `BUG-H26` | **Topbar chồng chữ ở cửa sổ mặc định 1280px** ("Cài đặt" đè "Mở video", "Sẵn sàng" đè chấm màu) — v0.15 thêm tab "Xưởng AI" nhưng mọi khối `flex: none`; máy dev mở cửa sổ to nên không thấy | `src/views/MasterTopbar.css` | Thêm tab/nút lên topbar phải đo ở 1280px; `@media (max-width:1440px)` ẩn chữ thương hiệu + tag, vùng giữa `overflow:hidden` | ✅ Fixed (2026-10-30) |
++| `BUG-H27` | **Ước tính STT ghi cứng "· CPU" + RTF CPU** ⇒ máy RTX 3090 báo ~6,5 phút cho việc thật ~7 giây (máy dev AMD nên không lộ) | `src/lib/timeline/estimate.ts`, `SublixStudioView.tsx` | Nhãn/RTF theo thiết bị thật: `sttGpu` (whisper-cuda + không ép CPU) + `parseCudaRtfFromNote` từ catalog; engine chưa đo GPU giữ CPU | ✅ Fixed (2026-10-30) |
++| `BUG-H28` | **Dịch lô gửi câu RỖNG lên LLM từng câu** → MiniMax trả không có `content` ⇒ 5 lần `single fallback failed` + câu rỗng bị gắn nhãn "Dịch lỗi" | `src-tauri/src/translate/server.rs` (3 vòng fallback OpenAI-compat/MiniMax/Ollama) | Câu `trim()` rỗng trả "" ngay, không gọi API, không gắn marker lỗi | ✅ Fixed (2026-10-30) |
++| `BUG-H29` | **Bấm "Dừng" 1 job Studio ⇒ mọi lần dịch sau trả RỖNG ngay** (đến khi khởi động lại app): "Tạo phụ đề" ra file `.vi.srt` toàn tiếng Anh, `translate_batch` → `[]` trong 0 s, không báo lỗi. Cờ huỷ toàn cục (`CANCELLED_GENERATION`) chỉ được xoá khi một run lồng tiếng mới mở generation; dịch/tạo phụ đề không mở | `dubbing/mod.rs` (`clear_stale_cancel`), `lib.rs` (`translate_batch`, `translate_script_contextual`), `file_sub.rs` | Việc nào đọc `is_dubbing_cancelled()` mà không tự `start_new_generation()` thì phải gọi `clear_stale_cancel()` ở đầu | ✅ Fixed (2026-10-30) |
++| `BUG-H30` | **Mở / tạo phụ đề video dài làm treo máy**: ảnh filmstrip (10 ảnh) dùng `-vf fps=1/N` ⇒ ffmpeg giải mã CPU **toàn bộ** video (38 phút 1080p60 = 92 s, ~8 nhân; 2 giờ ≈ 5–6 phút), chạy 2 lần (mở video + `dubbing_analyze`) cùng lúc Whisper | `dubbing/mod.rs` (`extract_filmstrip_thumbnails`) | Lấy khung hình lẻ thì seek `-ss` TRƯỚC `-i` + `-frames:v 1` mỗi mốc (10 ảnh: 92 s → 2,6 s); không bao giờ cho ffmpeg giải mã cả video chỉ để lấy vài ảnh | ✅ Fixed (2026-10-30) |
+ 
+ ---
+ 
+diff --git a/agent-team/PROJECT_STATE.md b/agent-team/PROJECT_STATE.md
+index 9644561..b5d1eb9 100644
+--- a/agent-team/PROJECT_STATE.md
++++ b/agent-team/PROJECT_STATE.md
+@@ -78,6 +78,7 @@
+ 
+ | ID | Task | Agent | Ngày xong | Kết quả / Version (1 câu ngắn) |
+ |----|------|-------|-----------|--------------------------------|
++| `TSK-PC3090-ENV` | Tích hợp fork làm bản chuẩn + rà lỗi chạy trên PC nhà RTX 3090 | Claude Code (leader) | 2026-10-30 | ✅ Pipeline thật 45 s OK (CUDA STT→MiniMax→Kokoro→xuất); fix `BUG-H25..H28` |
+ | `TSK-LAB-R3` | Nghiên cứu quy trình recap cốt truyện game nhiều vai AI | Opus | 2026-10-30 | ✅ `docs/RECAP_WORKFLOW.md` — 6 bước, 2 điểm duyệt, chi phí 10 giờ, 11 việc R3-x |
+ | `TSK-LAB-C4` | Viết lời bình + dựng nháp (TTS thật → khớp cảnh → dự án Studio) | mcode + OpenCode | 2026-10-29 | ✅ `166e6d5` — dựng thật 36 s → video 11,6 s |
+ | `TSK-LAB-U1D` | Mở trong Studio nạp SẴN lời bình + sửa 3 lỗi nhỏ của U1C | Antigravity | 2026-10-29 | ✅ mapDubbingProjectToPersistedTab nạp sẵn segments/speakers vào Studio; buffer sự kiện lab; bắt lỗi runId/draftPath; 25/25 test lab PASS; 84/84 studio-tabs PASS; tsc/vite build OK |
+diff --git a/scripts/timeline-tests/estimate.test.ts b/scripts/timeline-tests/estimate.test.ts
+index 57461bb..867d1ab 100644
+--- a/scripts/timeline-tests/estimate.test.ts
++++ b/scripts/timeline-tests/estimate.test.ts
+@@ -16,6 +16,7 @@ import {
+   formatDuration,
+   formatLiveProgress,
+   loadRateOverrides,
++  parseCudaRtfFromNote,
+   parseRtfFromNote,
+   rateKey,
+   resolveTranslateRate,
+@@ -182,3 +183,26 @@ test("estimate: tiến độ khi chưa xong câu nào → không chia 0", () =>
+   assert.equal(p.remainingSec, 0);
+   assert.ok(formatLiveProgress(p).includes("0/60"));
+ });
++
++test("estimate: máy CUDA dùng RTF GPU của catalog + nhãn CUDA; engine chưa đo GPU giữ CPU", () => {
++  const whisperNote = "RTF 1,22 (EN) · 1,62 (ZH) — CPU 4 luồng · 0,02 trên RTX 3090 CUDA";
++  assert.equal(parseCudaRtfFromNote(whisperNote), 0.02);
++  assert.equal(parseCudaRtfFromNote("RTF 0,16 (EN) · 0,14 (ZH) — CPU 4 luồng"), null);
++  // Không bật GPU ⇒ vẫn số CPU như cũ (máy dev AMD không đổi hành vi)
++  assert.ok(Math.abs(estimateSttSeconds(100, "whisper", {}, whisperNote, "en") - 122) < 0.001);
++  assert.ok(Math.abs(estimateSttSeconds(100, "whisper", {}, whisperNote, "en", true) - 2) < 0.001);
++  // Số đo thật của máy vẫn ưu tiên hơn catalog
++  assert.equal(estimateSttSeconds(100, "whisper", { [rateKey("stt", "whisper")]: 0.05 }, whisperNote, "en", true), 5);
++
++  const base = {
++    mediaDurationSec: 100, audioDurationSec: 80, segmentCount: 50, sttModel: "Whisper large-v3-turbo",
++    sttEngineId: "whisper", sourceLang: "en", translateModel: "MiniMax-M3.1-Flash", reasoningEffort: "low",
++    contextualTranslate: false, ttsEngine: "kokoro", overrides: {},
++  };
++  const gpu = buildEstimates({ ...base, sttRtfNote: whisperNote, sttGpu: true }).steps[0];
++  assert.equal(gpu.detail, "Whisper large-v3-turbo · CUDA");
++  assert.ok(Math.abs(gpu.seconds - 2) < 0.001);
++  const noGpuData = buildEstimates({ ...base, sttRtfNote: "RTF 0,16 (EN) — CPU 4 luồng", sttGpu: true }).steps[0];
++  assert.ok(noGpuData.detail.endsWith("· CPU"));
++  assert.ok(Math.abs(noGpuData.seconds - 16) < 0.001);
++});
+diff --git a/src-tauri/src/dubbing/mod.rs b/src-tauri/src/dubbing/mod.rs
+index e7a4e1e..3ad5cf2 100644
+--- a/src-tauri/src/dubbing/mod.rs
++++ b/src-tauri/src/dubbing/mod.rs
+@@ -101,6 +101,15 @@ pub fn reset_dubbing_cancel() {
+     start_new_generation();
+ }
+ 
++/// BUG-H29: việc dịch / tạo phụ đề không tự mở generation riêng ⇒ cờ huỷ CŨ (bấm
++/// "Dừng" một job Studio trước đó) còn sót sẽ làm dịch trả rỗng ngay. Gọi ở đầu các
++/// việc đó: chỉ xoá khi cờ đang bật, không đụng run đang chạy chưa bị huỷ.
++pub fn clear_stale_cancel() {
++    if is_dubbing_cancelled() {
++        start_new_generation();
++    }
++}
++
+ pub fn kill_active_child() {
+     let pid = ACTIVE_CHILD_PID.swap(0, Ordering::SeqCst);
+     if pid > 0 {
+@@ -873,24 +882,33 @@ pub fn extract_filmstrip_thumbnails(
+     let num_thumbs = count.clamp(4, 16);
+     let interval = (duration_sec / num_thumbs as f64).max(1.0);
+ 
+-    let out_pattern = temp_dir.join("thumb_%03d.jpg");
+-    let mut cmd = Command::new(ffmpeg_bin);
+-    cmd.arg("-y")
+-        .arg("-i")
+-        .arg(video_path)
+-        .arg("-vf")
+-        .arg(format!("fps=1/{interval:.3},scale=120:68:force_original_aspect_ratio=decrease"))
+-        .arg("-q:v")
+-        .arg("5")
+-        .arg(&out_pattern);
++    // BUG-H30: KHÔNG dùng `-vf fps=1/N` — ffmpeg phải giải mã CẢ video (38 phút
++    // 1080p60 ≈ 92 s, ~8 nhân CPU) ⇒ video dài làm treo máy. Seek nhanh (`-ss`
++    // trước `-i`) tới từng mốc, mỗi mốc chỉ giải mã 1 khung.
++    for idx in 0..num_thumbs {
++        let at = (idx as f64 * interval).min((duration_sec - 0.5).max(0.0));
++        let mut cmd = Command::new(ffmpeg_bin);
++        cmd.arg("-y")
++            .arg("-ss")
++            .arg(format!("{at:.3}"))
++            .arg("-i")
++            .arg(video_path)
++            .arg("-frames:v")
++            .arg("1")
++            .arg("-vf")
++            .arg("scale=120:68:force_original_aspect_ratio=decrease")
++            .arg("-q:v")
++            .arg("5")
++            .arg(temp_dir.join(format!("thumb_{:03}.jpg", idx + 1)));
+ 
+-    #[cfg(windows)]
+-    cmd.creation_flags(CREATE_NO_WINDOW);
++        #[cfg(windows)]
++        cmd.creation_flags(CREATE_NO_WINDOW);
+ 
+-    let status = run_child_with_cancel(cmd, my_gen)?;
+-    if !status.success() {
+-        let _ = fs::remove_dir_all(&temp_dir);
+-        return Ok(Vec::new());
++        let status = run_child_with_cancel(cmd, my_gen)?;
++        if !status.success() {
++            let _ = fs::remove_dir_all(&temp_dir);
++            return Ok(Vec::new());
++        }
+     }
+ 
+     let mut thumbs = Vec::new();
+@@ -4209,6 +4227,21 @@ mod tests {
+         assert!(!is_generation_cancelled(gen2), "New generation must not be cancelled!");
+     }
+ 
++    /// BUG-H29: bấm "Dừng" job Studio xong, lần dịch / tạo phụ đề sau không được
++    /// thấy cờ huỷ cũ; run đang chạy chưa huỷ thì không bị đụng.
++    #[test]
++    fn test_clear_stale_cancel() {
++        let _gen_guard = GENERATION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++        let running = start_new_generation();
++        clear_stale_cancel();
++        assert!(!is_generation_cancelled(running), "Run đang chạy không bị huỷ oan");
++
++        cancel_dubbing();
++        assert!(is_dubbing_cancelled());
++        clear_stale_cancel();
++        assert!(!is_dubbing_cancelled(), "Cờ huỷ cũ phải được xoá");
++    }
++
+     /// BUG SRT rolling-caption: cue marker (text rong / "[ ]" / thoi luong
+     /// < 55 ms) phai bi lo, cue co text that phai duoc giu nguyen.
+     #[test]
+diff --git a/src-tauri/src/file_sub.rs b/src-tauri/src/file_sub.rs
+index 668b6ad..643f3ad 100644
+--- a/src-tauri/src/file_sub.rs
++++ b/src-tauri/src/file_sub.rs
+@@ -385,6 +385,8 @@ pub fn generate_file_subtitles(
+         return Err("Tiến trình tạo phụ đề cho tệp đang chạy. Vui lòng đợi hoàn tất.".to_string());
+     }
+     let _running_guard = FileSubGuard;
++    // BUG-H29: cờ huỷ cũ của Studio không được làm bước dịch trả rỗng.
++    crate::dubbing::clear_stale_cancel();
+ 
+     let t_start = Instant::now();
+     let media_path = PathBuf::from(&input_path);
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 44cdf12..eb1a4b6 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -127,6 +127,7 @@ async fn translate_batch(
+     project_path: Option<String>,
+ ) -> Result<Vec<String>, String> {
+     tokio::task::spawn_blocking(move || {
++        dubbing::clear_stale_cancel();
+         let mut cfg = config::AppConfig::load(&app);
+         // Bảng glossary đã duyệt (file dự án → fallback config toàn cục).
+         // Đường dịch cũ nhận glossary dạng `Vec<String>` → gộp quy tắc đã duyệt vào đó.
+@@ -179,6 +180,7 @@ async fn translate_script_contextual(
+ ) -> Result<Vec<translate::contextual::ContextualLine>, String> {
+     let emit_app = app.clone();
+     tokio::task::spawn_blocking(move || {
++        dubbing::clear_stale_cancel();
+         let mut cfg = config::AppConfig::load(&app);
+         // Bảng glossary đã duyệt (file dự án → fallback config toàn cục).
+         let g = translate::glossary_store::resolve(project_path.as_deref(), &cfg);
+diff --git a/src-tauri/src/translate/server.rs b/src-tauri/src/translate/server.rs
+index 92fee4a..0b2454e 100644
+--- a/src-tauri/src/translate/server.rs
++++ b/src-tauri/src/translate/server.rs
+@@ -1624,6 +1624,9 @@ fn translate_batch_via_openai_compatible(
+         }
+         if let Some(ref trans) = parsed[idx] {
+             final_res.push(trans.clone());
++        } else if item.trim().is_empty() {
++            // Câu rỗng: không gọi API (LLM trả rỗng → lỗi parse) và không gắn nhãn "Dịch lỗi".
++            final_res.push(String::new());
+         } else {
+             match translate_via_openai_compatible(
+                 endpoint,
+@@ -1832,6 +1835,9 @@ pub fn translate_batch_via_minimax(
+         }
+         if let Some(ref trans) = parsed[idx] {
+             final_res.push(trans.clone());
++        } else if item.trim().is_empty() {
++            // Câu rỗng: không gọi API (LLM trả rỗng → lỗi parse) và không gắn nhãn "Dịch lỗi".
++            final_res.push(String::new());
+         } else {
+             // Fallback for missing item
+             match translate_via_minimax(item, source, target, api_key, model, glossary) {
+@@ -1939,6 +1945,9 @@ pub fn translate_batch_via_ollama(
+         }
+         if let Some(ref trans) = parsed[idx] {
+             final_res.push(trans.clone());
++        } else if item.trim().is_empty() {
++            // Câu rỗng: không gọi API (LLM trả rỗng → lỗi parse) và không gắn nhãn "Dịch lỗi".
++            final_res.push(String::new());
+         } else {
+             match translate_via_ollama(item, source, target, ollama_url, model, glossary) {
+                 Ok(single) => final_res.push(single),
+diff --git a/src/lib/timeline/estimate.ts b/src/lib/timeline/estimate.ts
+index da53f21..171e73e 100644
+--- a/src/lib/timeline/estimate.ts
++++ b/src/lib/timeline/estimate.ts
+@@ -270,6 +270,19 @@ export function parseRtfFromNote(note: string, lang?: string): number | null {
+   return entries[0].rtf;
+ }
+ 
++/**
++ * Đọc RTF khi chạy GPU từ `rtf_note` (vd "… · 0,02 trên RTX 3090 CUDA").
++ *
++ * @param note Chuỗi rtf_note.
++ * @returns RTF trên CUDA hoặc null nếu catalog chưa đo engine này trên GPU.
++ */
++export function parseCudaRtfFromNote(note: string): number | null {
++  const match = /(\d+(?:[.,]\d+)?)\s*trên[^·—]*CUDA/i.exec(note ?? "");
++  if (!match) return null;
++  const rtf = Number(match[1].replace(",", "."));
++  return Number.isFinite(rtf) && rtf > 0 ? rtf : null;
++}
++
+ /**
+  * Ước tính giây cho bước Nhận dạng giọng nói, PHÂN BIỆT THEO ENGINE.
+  *
+@@ -278,6 +291,7 @@ export function parseRtfFromNote(note: string, lang?: string): number | null {
+  * @param overrides        Số đo được của máy người dùng.
+  * @param rtfNote          Chuỗi rtf_note từ catalog (nguồn sự thật cho RTF).
+  * @param lang             Ngôn ngữ nguồn để chọn đúng số RTF theo ngôn ngữ.
++ * @param gpu              Máy chạy STT bằng CUDA (dùng RTF GPU nếu catalog có).
+  */
+ export function estimateSttSeconds(
+   mediaDurationSec: number,
+@@ -285,9 +299,11 @@ export function estimateSttSeconds(
+   overrides: Record<string, number>,
+   rtfNote?: string,
+   lang?: string,
++  gpu: boolean = false,
+ ): number {
+   const measured = overrides[rateKey("stt", engineId)];
+-  const rtf = measured ?? parseRtfFromNote(rtfNote ?? "", lang) ?? DEFAULT_STT_RTF;
++  const gpuRtf = gpu ? parseCudaRtfFromNote(rtfNote ?? "") : null;
++  const rtf = measured ?? gpuRtf ?? parseRtfFromNote(rtfNote ?? "", lang) ?? DEFAULT_STT_RTF;
+   return Math.max(0, mediaDurationSec) * rtf;
+ }
+ 
+@@ -359,6 +375,8 @@ export interface EstimateInput {
+   sttEngineId: string;
+   /** `rtf_note` của engine từ catalog (nguồn sự thật cho RTF). */
+   sttRtfNote?: string;
++  /** Máy chạy STT bằng CUDA (NVIDIA + không ép CPU). */
++  sttGpu?: boolean;
+   /** Ngôn ngữ nguồn (để chọn RTF theo ngôn ngữ trong catalog). */
+   sourceLang?: string;
+   /** Model dịch. */
+@@ -383,17 +401,20 @@ export function buildEstimates(input: EstimateInput): {
+   totalSeconds: number;
+ } {
+   const steps: StepEstimate[] = [];
++  // Chỉ báo CUDA khi catalog có số đo GPU của engine này; engine chưa đo GPU vẫn tính như CPU.
++  const sttOnGpu = !!input.sttGpu && parseCudaRtfFromNote(input.sttRtfNote ?? "") !== null;
+ 
+   steps.push({
+     id: "stt",
+     label: "Nhận dạng",
+-    detail: `${input.sttModel} · CPU`,
++    detail: `${input.sttModel} · ${sttOnGpu ? "CUDA" : "CPU"}`,
+     seconds: estimateSttSeconds(
+       input.mediaDurationSec,
+       input.sttEngineId,
+       input.overrides,
+       input.sttRtfNote,
+       input.sourceLang,
++      sttOnGpu,
+     ),
+   });
+ 
+diff --git a/src/views/MasterTopbar.css b/src/views/MasterTopbar.css
+index 1509971..4cfc777 100644
+--- a/src/views/MasterTopbar.css
++++ b/src/views/MasterTopbar.css
+@@ -101,6 +101,26 @@
+   justify-content: center;
+   gap: 8px;
+   min-width: 0;
++  /* Hẹp quá thì cắt gọn, không đè lên tab "Cài đặt" / pill trạng thái. */
++  overflow: hidden;
++}
++
++/* Cửa sổ mặc định 1280px không đủ chỗ cho 7 tab (thêm "Xưởng AI" từ v0.15)
++   ⇒ thu gọn: bỏ chữ thương hiệu (giữ logo + version), nhãn tag và bớt padding tab. */
++@media (max-width: 1440px) {
++  .master-topbar {
++    gap: 10px;
++  }
++  .master-brand-title,
++  .master-tab-tag {
++    display: none;
++  }
++  .master-topbar-tabs {
++    margin-left: 0;
++  }
++  .master-tab {
++    padding: 6px 8px;
++  }
+ }
+ 
+ .master-topbar-right {
+diff --git a/src/views/SublixStudioView.tsx b/src/views/SublixStudioView.tsx
+index 7b8e9f2..aaa1bd3 100644
+--- a/src/views/SublixStudioView.tsx
++++ b/src/views/SublixStudioView.tsx
+@@ -6780,6 +6780,13 @@ export default function SublixStudioView({
+   // ── ƯỚC TÍNH THỜI GIAN TỪNG BƯỚC (tự học từ tốc độ thật của máy người dùng)
+   /** Tốc độ đo được (đọc từ localStorage). */
+   const [rateOverrides, setRateOverrides] = useState<Record<string, number>>({});
++  /** Whisper chạy CUDA (có bản whisper-cuda + không ép CPU) ⇒ ước tính theo RTF GPU. */
++  const [sttOnGpu, setSttOnGpu] = useState(false);
++  useEffect(() => {
++    Promise.all([sublix.getConfig(), sublix.getSttEngine()])
++      .then(([cfg, engine]) => setSttOnGpu(engine === "cuda" && cfg.stt_engine_preference !== "cpu"))
++      .catch(() => setSttOnGpu(false));
++  }, []);
+   /** Mốc bắt đầu lần chạy hiện tại (ms). */
+   const runStartedAtRef = useRef<number>(0);
+   /** Tiến độ thật gần nhất (để lưu tốc độ khi chạy xong). */
+@@ -7005,6 +7012,7 @@ export default function SublixStudioView({
+         (sttModel === "base" ? "Whisper base" : "Whisper Large-v3-Turbo"),
+       sttEngineId: sttSelectedEngineId || "whisper",
+       sttRtfNote: sttEngines.find((engine) => engine.id === sttSelectedEngineId)?.rtfNote,
++      sttGpu: sttOnGpu,
+       sourceLang: sttLang,
+       translateModel: translateOptions?.model || "Ollama qwen2.5:3b",
+       reasoningEffort: translateOptions?.reasoning_effort || "auto",
+@@ -7028,6 +7036,7 @@ export default function SublixStudioView({
+     contextualTranslate,
+     selectedTtsEngine,
+     rateOverrides,
++    sttOnGpu,
+     workflowOptStt,
+     workflowOptTranslate,
+     workflowOptVoice,

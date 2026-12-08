@@ -27,6 +27,14 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+// TSK-TTS-FAST phần A: lệnh `dubbing_preview_tts_batch` — tổng hợp giọng lồng tiếng
+// theo LÔ (gom theo engine ⇒ nạp model ONNX 1 lần cho cả lô thay vì 1 lần/câu).
+// Tách 3 module (mỗi module < 300 dòng theo quy ước SOUL.md):
+//   tts_batch_plan = phần thuần (gom lô + ghép kết quả) · tts_batch_run = sidecar.
+pub mod tts_batch;
+pub mod tts_batch_plan;
+pub mod tts_batch_run;
+
 // TSK-FEAT-TTS-3ENGINES: engine TTS mới + chuẩn hóa số tiếng Việt (mỗi module < 300 dòng).
 pub mod tts_cloud;
 pub mod tts_common;
@@ -977,7 +985,7 @@ pub fn synthesize_kokoro(text: &str, voice_id: &str, out_path: &Path) -> Result<
         .arg("--model-dir")
         .arg(&model_dir)
         .arg("--device")
-        .arg("cpu");
+        .arg(tts_common::device_arg());
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -1080,7 +1088,7 @@ pub fn synthesize_kokoro_batch(
         .arg("--model-dir")
         .arg(&model_dir)
         .arg("--device")
-        .arg("cpu")
+        .arg(tts_common::device_arg())
         .arg("--speed")
         .arg("1.0")
         .arg("--crossfade-ms")
